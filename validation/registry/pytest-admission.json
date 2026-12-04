@@ -990,7 +990,7 @@
     },
     {
       "path": "scenarios/integration/core/test_delegate_image_delivery.py",
-      "sha256": "9d0b4ce077c3b91325cae090ccf89815bc9dd8e36c93ba5f8531f6f64e70eb88",
+      "sha256": "28a8b01faeb02fdf2ee04d6ff53a7d4a467856198e50c1b227f1c0d8be6fde68",
       "kind": "behavioral",
       "tests": [
         "test_delegate_delivers_embedded_image_to_child_provider"
@@ -1239,10 +1239,11 @@
     },
     {
       "path": "scenarios/integration/core/test_file_tools.py",
-      "sha256": "6c825a6fbf9793146937a1bcd5e4511c9b4e32ca11774a8e6d2ea0981bcd5b9b",
+      "sha256": "bfd8a291eb03af01eaa9c1c2cae7fcda953d5c21c17f7049cfbaa1539c8d3322",
       "kind": "behavioral",
       "tests": [
-        "test_split_file_tool_contract"
+        "test_split_file_tool_contract",
+        "test_corrupt_image_is_refused_before_model_and_other_files_remain_usable"
       ]
     },
     {
@@ -1685,13 +1686,14 @@
     },
     {
       "path": "scenarios/integration/core/test_mistral_ocr_contract.py",
-      "sha256": "da9b9ae9c21887526d6c8677ceefb600b782dd803a1172a788b8eda73041f127",
+      "sha256": "2ff216f55a45cb87b356e5de2bb870e0c3374915fa10da66f75686c3bdbef1ac",
       "kind": "behavioral",
       "tests": [
         "test_ocr_enrichment_and_direct_document_transport",
         "test_ocr_provider_rejections_and_local_fallback",
         "test_office_import_preserves_source_and_controls_extracted_images",
-        "test_office_import_reports_missing_mistral_configuration"
+        "test_office_import_reports_missing_mistral_configuration",
+        "test_invalid_image_import_preserves_source_and_never_calls_ocr"
       ]
     },
     {
@@ -2666,7 +2668,7 @@
     },
     {
       "path": "support/authoring/delegate_image_delivery.py",
-      "sha256": "d4d39b40dbef06176bdff111253059670ea1cce12588cccf5788bb59561d4cb6",
+      "sha256": "c817546a6cbb4b7899ef226f792de942e73b3cf2258d9ac58c38a3891e1559df",
       "kind": "support"
     },
     {
@@ -3056,7 +3058,7 @@
     },
     {
       "path": "support/integrations/mistral_ocr_inputs.py",
-      "sha256": "f4938cfc6f12f05233eff15fd1845fad0f8a8dc51db7046ad7972440a9cd8a2e",
+      "sha256": "4fd4d2187d2463f5d5ca3003e1b9d3d6681de4db3619c99187be2e241011d394",
       "kind": "support"
     },
     {

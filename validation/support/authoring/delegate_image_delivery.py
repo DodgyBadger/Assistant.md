@@ -37,9 +37,10 @@ def image_payloads(value):
 
 
 class ImageProvider(ThreadingHTTPServer):
-    def __init__(self):
+    def __init__(self, read_paths=None):
         super().__init__(("127.0.0.1", 0), ImageHandler)
         self.calls = []
+        self.read_paths = read_paths or ["notes/0.md"]
 
 
 class ImageHandler(BaseHTTPRequestHandler):
@@ -52,16 +53,17 @@ class ImageHandler(BaseHTTPRequestHandler):
                 "role": "assistant",
                 "tool_calls": [
                     {
-                        "index": 0,
-                        "id": "image-read",
+                        "index": index,
+                        "id": f"image-read-{index}",
                         "type": "function",
                         "function": {
                             "name": "file_read",
                             "arguments": json.dumps(
-                                {"operation": "read", "path": "notes/0.md"}
+                                {"operation": "read", "path": path}
                             ),
                         },
                     }
+                    for index, path in enumerate(server.read_paths)
                 ],
             }
         else:
@@ -91,8 +93,8 @@ class ImageHandler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def image_provider(app):
-    server = ImageProvider()
+def image_provider(app, *, read_paths=None):
+    server = ImageProvider(read_paths)
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

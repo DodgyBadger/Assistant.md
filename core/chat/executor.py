@@ -64,6 +64,7 @@ from core.settings import (
     get_default_model_thinking,
 )
 from core.tools.failures import classify_exception
+from core.utils.image_validation import validate_image_bytes
 from core.utils.provider_errors import provider_exception_details
 
 logger = UnifiedLogger(tag="chat-executor")
@@ -879,6 +880,7 @@ def _resolve_image_prompt(
                 f"File is not an image and cannot be attached: {candidate}"
             )
         _check_image_size(candidate, len(file_content.data))
+        validate_image_bytes(file_content.data, source=candidate)
 
         prompt_content.append(file_content)
         display_path = resolved_path.relative_to(vault_root).as_posix()
@@ -892,6 +894,7 @@ def _resolve_image_prompt(
                 f"Uploaded file '{display_name}' is not an image and cannot be attached."
             )
         _check_image_size(display_name, len(file_content.data))
+        validate_image_bytes(file_content.data, source=display_name)
         prompt_content.append(file_content)
         history_lines.append(f"- [upload] {display_name}")
 

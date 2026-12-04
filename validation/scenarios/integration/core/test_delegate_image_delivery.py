@@ -15,11 +15,20 @@ from validation.support.authoring.delegate_inputs import invoke_delegate
 pytestmark = pytest.mark.scenario
 
 
+@pytest.mark.parametrize("corrupt_sibling", [False, True])
 async def test_delegate_delivers_embedded_image_to_child_provider(
     app: Application,
+    corrupt_sibling: bool,
 ) -> None:
     vault = app.vault("DelegateImageDeliveryVault")
     image = seed_delegate_image(app, vault)
+    if corrupt_sibling:
+        (vault / "images/broken.jpg").write_bytes(image[:-128])
+        app.write(
+            vault,
+            "notes/0.md",
+            "![Broken](../images/broken.jpg)\n![Valid](../images/test_image.jpg)\n",
+        )
     await app.start()
     from core.runtime.state import get_runtime_context
 
@@ -51,7 +60,7 @@ async def test_delegate_delivers_embedded_image_to_child_provider(
             for request in server.calls
             for payload in image_payloads(request["messages"])
         ]
-        assert images
+        assert len(images) == 1, "Only the valid image may reach the child provider"
         assert any(
             hashlib.sha256(payload).digest() == hashlib.sha256(image).digest()
             for payload in images

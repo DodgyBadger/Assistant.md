@@ -12,6 +12,7 @@ from pydantic_ai import BinaryContent
 
 from core.chunking.policy import ChunkingPolicy
 from core.utils.hash import hash_bytes
+from core.utils.image_validation import InvalidImageError, validate_image_bytes
 
 
 def format_image_ref_marker(path: str) -> str:
@@ -157,6 +158,19 @@ def evaluate_image_attachment(
             image_hash=image_hash,
         )
 
+    try:
+        validate_image_bytes(image_blob.data, source=image_path.as_posix())
+    except InvalidImageError as exc:
+        return ImageAttachmentDecision(
+            marker=format_image_skipped_marker("invalid image", image_path.as_posix()),
+            image_blob=None,
+            warnings=[str(exc)],
+            attached=False,
+            size_bytes=0,
+            image_key=image_key,
+            image_hash=None,
+        )
+
     return ImageAttachmentDecision(
         marker=format_image_marker(image_path.as_posix()),
         image_blob=image_blob,
@@ -175,10 +189,17 @@ class ImageToolPayload:
     metadata: dict[str, Any]
 
 
-def build_image_tool_payload(*, image_path: Path, vault_path: str) -> ImageToolPayload:
+def build_image_tool_payload(
+    *,
+    image_path: Path,
+    vault_path: str,
+    image_blob: BinaryContent | None = None,
+) -> ImageToolPayload:
     relative_path = image_path.resolve().relative_to(Path(vault_path).resolve())
     relative_display = relative_path.as_posix()
-    image_blob = BinaryContent.from_path(image_path)
+    if image_blob is None:
+        image_blob = BinaryContent.from_path(image_path)
+    validate_image_bytes(image_blob.data, source=relative_display)
     note = f"Attached image from '{relative_display}'. Use this image to answer the user's request."
     metadata = {
         "filepath": relative_display,

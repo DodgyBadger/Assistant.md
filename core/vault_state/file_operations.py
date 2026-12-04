@@ -32,6 +32,7 @@ from core.settings import (
 )
 from core.utils.hash import hash_file_bytes, hash_file_content
 from core.utils.image_inputs import build_image_tool_payload
+from core.utils.image_validation import InvalidImageError
 from core.vault_state.activity import recorded_vault_activity
 from core.vault_state.file_mutations import (
     DirectoryMoveResult,
@@ -1532,10 +1533,16 @@ def _read_existing_vault_file_operation(
                     **target.requested_path_metadata,
                 },
             )
-        payload = build_image_tool_payload(
-            image_path=target.full_path,
-            vault_path=str(vault_path),
-        )
+        try:
+            payload = build_image_tool_payload(
+                image_path=target.full_path,
+                vault_path=str(vault_path),
+                image_blob=binary_content,
+            )
+        except InvalidImageError as exc:
+            raise VaultFileOperationRejected(
+                "invalid_image", str(exc), details={"path": target.path}
+            ) from exc
         return _operation_result(
             [payload.note, payload.image_blob],
             operation="read",

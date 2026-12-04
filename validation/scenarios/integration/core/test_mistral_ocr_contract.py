@@ -294,3 +294,32 @@ async def test_office_import_reports_missing_mistral_configuration(
         assert "missing_secret:MISTRAL_API_KEY" in status["fallback_reason"]
         assert source.read_bytes() == original
         assert server.calls == []
+
+
+async def test_invalid_image_import_preserves_source_and_never_calls_ocr(
+    app: Application,
+) -> None:
+    import base64
+    from pathlib import Path
+
+    vault = app.vault("InvalidImageImportVault")
+    image = Path("validation/fixtures/files/test_image.jpg").read_bytes()
+    damaged = image[:-128]
+    (vault / "broken.jpg").write_bytes(damaged)
+    (vault / "valid.jpg").write_bytes(image)
+    await app.start()
+    with ocr_provider(app) as server:
+        configure_ocr(app, server)
+        job_id, failed = await run_import(app, vault, source="broken.jpg")
+        assert failed.status == "failed"
+        assert failed.outputs == []
+        assert server.calls == [], "Malformed image reached the OCR provider"
+        assert (vault / "broken.jpg").read_bytes() == damaged
+        activity = terminal_activity(app, job_id, "ingestion_job_failed")
+        assert activity["error_type"] == "InvalidImageError"
+        _, good = await run_import(app, vault, source="valid.jpg")
+        assert good.status == "completed"
+        assert (vault / "valid.jpg").read_bytes() == image
+        assert len(server.calls) == 1
+        data_url = server.calls[0]["payload"]["document"]["image_url"]
+        assert base64.b64decode(data_url.split(",", 1)[1], validate=True) == image

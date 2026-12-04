@@ -94,14 +94,16 @@ def configure_ocr(app: Application, server: OCRProvider):
         assert response.status_code == 200, response.text
 
 
-async def run_import(app: Application, vault, *, options=None):
+async def run_import(
+    app: Application, vault, *, options=None, source="local-fallback.pdf"
+):
     from core.identity import LOCAL_USER_AUTHORITY, use_execution_authority
     from core.ingestion.import_service import ContentImportService
     from core.runtime.state import get_runtime_context
 
     with use_execution_authority(LOCAL_USER_AUTHORITY):
         service = ContentImportService(str(vault))
-        submitted = service.submit(sources="local-fallback.pdf", options=options)
+        submitted = service.submit(sources=source, options=options)
         await get_runtime_context().ingestion_worker.run_once()
         result = service.status(job_ids=submitted[0].job_id)[0]
     app.evidence.append(

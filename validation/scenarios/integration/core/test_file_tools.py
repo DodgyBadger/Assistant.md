@@ -199,3 +199,77 @@ async def test_split_file_tool_contract(app: Application) -> None:
     )
     assert deleted.metadata["status"] == "completed"
     assert not (vault / "archive/new.md").exists()
+
+
+async def test_corrupt_image_is_refused_before_model_and_other_files_remain_usable(
+    app: Application,
+) -> None:
+    import json
+
+    from core.runtime.state import get_runtime_context
+    from validation.support.authoring.delegate_image_delivery import (
+        image_payloads,
+        image_provider,
+    )
+    from validation.support.chat.chat_tasks import chat_turn
+
+    vault = app.vault("InvalidImageReadVault")
+    copy_image_fixture(vault)
+    image = (vault / "images/test_image.jpg").read_bytes()
+    damaged = image[:-128]
+    (vault / "images/broken.jpg").write_bytes(damaged)
+    await app.start()
+    with image_provider(
+        app, read_paths=["images/broken.jpg", "images/test_image.jpg"]
+    ) as server:
+        configured = app.request(
+            "/api/system/models/code-tool-model",
+            "PUT",
+            {
+                "provider": "code-tool-provider",
+                "model_string": "code-tool-model",
+                "capabilities": ["text", "vision"],
+            },
+        )
+        assert configured.status_code == 200
+        rejected = await chat_turn(
+            app,
+            {
+                "vault_name": vault.name,
+                "session_id": "invalid-attachment",
+                "prompt": "Inspect this image",
+                "model": "code-tool-model",
+                "image_paths": ["images/broken.jpg"],
+            },
+        )
+        assert rejected["task"]["status"] == "failed"
+        assert server.calls == [], "A malformed direct attachment reached the provider"
+        completed = await chat_turn(
+            app,
+            {
+                "vault_name": vault.name,
+                "session_id": "mixed-image-reads",
+                "prompt": "Inspect the files and report any unreadable image.",
+                "model": "code-tool-model",
+            },
+        )
+        assert completed["task"]["status"] == "completed"
+        payloads = [
+            payload
+            for request in server.calls
+            for payload in image_payloads(request["messages"])
+        ]
+        assert len(payloads) == 1, "Corrupt image bytes reached the model"
+        assert payloads[0] == image
+        metadata = [
+            json.loads(row.result_metadata_json or "{}")
+            for row in get_runtime_context().chat_store.get_tool_events(
+                "mixed-image-reads", vault.name
+            )
+        ]
+        assert any(
+            row.get("error_type") == "invalid_image"
+            and row.get("path") == "images/broken.jpg"
+            for row in metadata
+        )
+        assert (vault / "images/broken.jpg").read_bytes() == damaged

@@ -47,6 +47,7 @@ from core.logger import UnifiedLogger
 from core.runtime.paths import get_data_root
 from core.settings.secrets_store import secret_has_value
 from core.settings.store import get_general_settings
+from core.utils.image_validation import InvalidImageError, validate_image_bytes
 from core.utils.provider_errors import provider_exception_details
 from core.vault_state.file_mutations import (
     delete_vault_file,
@@ -256,6 +257,16 @@ class IngestionService:
                     "detected_mime": raw_doc.mime,
                 },
             )
+
+            if (raw_doc.mime or "").lower().startswith("image/"):
+                image_name = (
+                    source_path.name
+                    if source_path
+                    else raw_doc.suggested_title or "imported image"
+                )
+                if not isinstance(raw_doc.payload, bytes):
+                    raise InvalidImageError(image_name)
+                validate_image_bytes(raw_doc.payload, source=image_name)
 
             suffix = source_path.suffix.lower() if source_path else ""
             options: dict[str, Any] = (
