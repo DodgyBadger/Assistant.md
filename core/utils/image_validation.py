@@ -43,3 +43,18 @@ def validate_image_bytes(data: bytes, *, source: str) -> None:
         Image.DecompressionBombError,
     ) as exc:
         raise InvalidImageError(source) from exc
+
+
+def read_image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Read headers without decoding pixels; tolerate unreadable historical files."""
+    try:
+        with Image.open(BytesIO(data), formats=_RASTER_FORMATS) as image:
+            return image.size
+    except (
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+        Image.DecompressionBombError,
+    ):
+        return None

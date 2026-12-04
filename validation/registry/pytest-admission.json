@@ -574,10 +574,11 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_history_compaction.py",
-      "sha256": "256c1b438fcc0d35226aab8025c2943b7ddecd5948dd34c5b2aa056d80a64d5e",
+      "sha256": "ca444caf1c3065819742fbfef71265761e122862d1d0e1d4b54344081ef203c1",
       "kind": "behavioral",
       "tests": [
-        "test_manual_compaction_and_fork_preserve_history"
+        "test_manual_compaction_and_fork_preserve_history",
+        "test_image_history_status_counts_visual_budget_without_binary_text"
       ]
     },
     {

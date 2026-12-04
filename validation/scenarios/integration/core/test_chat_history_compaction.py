@@ -202,3 +202,90 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
         app.evidence.save_json(
             "manual-compaction-author-requests.json", server.requests
         )
+
+
+async def test_image_history_status_counts_visual_budget_without_binary_text(
+    app: Application,
+) -> None:
+    from io import BytesIO
+    from pathlib import Path
+
+    from PIL import Image
+    from pydantic_ai import BinaryContent, ImageUrl
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        UserPromptPart,
+    )
+    from pydantic_ai.usage import RequestUsage
+
+    from core.runtime.state import get_runtime_context
+
+    vault = app.vault("ImageContextBudgetVault")
+    await app.start()
+    store = get_runtime_context().chat_store
+    images = []
+    with Image.open(Path("validation/fixtures/files/test_image.jpg")) as image:
+        for quality in (15, 95):
+            encoded = BytesIO()
+            image.save(encoded, format="JPEG", quality=quality)
+            images.append(
+                BinaryContent(data=encoded.getvalue(), media_type="image/jpeg")
+            )
+    assert len(images[0].data) != len(images[1].data)
+    for size in (1024, 2049):
+        with Image.new("RGB", (size, size)) as image:
+            encoded = BytesIO()
+            image.save(encoded, format="PNG")
+        images.append(BinaryContent(data=encoded.getvalue(), media_type="image/png"))
+    cases = [
+        ([], 0),
+        ([images[0]], 512),
+        ([images[1]], 512),
+        ([images[2]], 2048),
+        ([images[3]], 8192),
+        ([images[0], images[0]], 1024),
+        (
+            [BinaryContent(data=b"unreadable legacy image", media_type="image/jpeg")],
+            4096,
+        ),
+        ([ImageUrl(url="https://images.example.test/image.jpg")], 4096),
+    ]
+    baseline = None
+    for index, (attachments, image_budget) in enumerate(cases):
+        session = f"image-context-budget-{index}"
+        store.ensure_session(session, vault.name, owner_principal_id="local-user")
+        store.add_messages(
+            session,
+            vault.name,
+            [
+                ModelRequest(
+                    parts=[
+                        UserPromptPart(
+                            content=(
+                                ["Inspect these images.", *attachments]
+                                if attachments
+                                else "Inspect these images."
+                            )
+                        )
+                    ]
+                ),
+                ModelResponse(
+                    parts=[TextPart(content="Images inspected.")],
+                    # A rewritten history must be measured independently of old usage.
+                    usage=RequestUsage(input_tokens=1_000_000, output_tokens=20),
+                ),
+            ],
+        )
+        response = app.request(
+            f"/api/chat/sessions/{session}/compaction-status",
+            params={"vault_name": vault.name},
+        )
+        assert response.status_code == 200, response.text
+        tokens = response.json()["estimated_tokens_before"]
+        if baseline is None:
+            baseline = tokens
+            assert 0 < baseline < 1000
+        assert tokens - baseline == image_budget
+        assert store.get_message_count(session, vault.name, mode="raw") == 2

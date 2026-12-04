@@ -11,7 +11,6 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -83,14 +82,13 @@ from core.settings import (
     get_compaction_retained_turns,
     get_compaction_type,
 )
+from core.utils.history_tokens import estimate_history_tokens
 from core.utils.provider_errors import provider_exception_details
-from core.utils.tokens import estimate_token_count
 
 from .chat_store import ChatStore
 
 logger = UnifiedLogger(tag="chat-compaction")
 
-_MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
 _SESSION_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 _SESSION_LOCKS_GUARD = asyncio.Lock()
 _SUMMARY_MARKER = "AssistantMD compacted chat history"
@@ -847,17 +845,6 @@ def _unavailable_compaction_result(
         },
     )
     return result
-
-
-def estimate_history_tokens(messages: list[ModelMessage]) -> int:
-    """Estimate token count from provider-native message JSON."""
-    if not messages:
-        return 0
-    parts = [
-        _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
-        for message in messages
-    ]
-    return estimate_token_count("\n".join(parts))
 
 
 def plan_session_map_reduction(
