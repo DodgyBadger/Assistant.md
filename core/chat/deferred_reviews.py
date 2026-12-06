@@ -217,17 +217,22 @@ def get_deferred_review(
 
 
 def get_pending_deferred_review(
-    *, vault_name: str, session_id: str
+    *, vault_name: str, session_id: str, include_resume_messages: bool = True
 ) -> StoredDeferredReview | None:
     """Return the active pending review for a session, if one exists."""
     ensure_chat_sessions_schema()
     conn = connect_sqlite_from_system_db(DB_NAME)
     conn.row_factory = _dict_row_factory
+    resume_column = (
+        "resume_messages_json"
+        if include_resume_messages
+        else "'[]' AS resume_messages_json"
+    )
     try:
         row = conn.execute(
-            """
+            f"""
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
-                   status, requests_json, resume_messages_json,
+                   status, requests_json, {resume_column},
                    resume_config_json, result_json, created_at, submitted_at,
                    resumed_task_id, error_json, review_context_json
             FROM chat_deferred_reviews
@@ -239,7 +244,11 @@ def get_pending_deferred_review(
         ).fetchone()
     finally:
         conn.close()
-    return None if row is None else _review_from_row(row)
+    return (
+        None
+        if row is None
+        else _review_from_row(row, include_resume_messages=include_resume_messages)
+    )
 
 
 def mark_deferred_review_submitted(
@@ -874,25 +883,34 @@ def summarize_deferred_review(review: StoredDeferredReview) -> dict[str, Any]:
 
 
 def _review_from_row(
-    row: dict[str, Any], *, connection: sqlite3.Connection | None = None
+    row: dict[str, Any],
+    *,
+    connection: sqlite3.Connection | None = None,
+    include_resume_messages: bool = True,
 ) -> StoredDeferredReview:
     if connection is None:
         conn = connect_sqlite_from_system_db(DB_NAME)
         try:
-            return _review_from_row(row, connection=conn)
+            return _review_from_row(
+                row, connection=conn, include_resume_messages=include_resume_messages
+            )
         finally:
             conn.close()
     try:
         requests = _DEFERRED_TOOL_REQUESTS_ADAPTER.validate_json(row["requests_json"])
-        resume_messages = decode_messages(
-            connection,
-            ImageOwner(
-                str(row["vault_name"]),
-                str(row["session_id"]),
-                "review",
-                str(row["artifact_ref"]),
-            ),
-            row["resume_messages_json"],
+        resume_messages = (
+            decode_messages(
+                connection,
+                ImageOwner(
+                    str(row["vault_name"]),
+                    str(row["session_id"]),
+                    "review",
+                    str(row["artifact_ref"]),
+                ),
+                row["resume_messages_json"],
+            )
+            if include_resume_messages
+            else []
         )
         resume_config = _loads_resume_config(row.get("resume_config_json"))
         review_context = _loads_resume_config(row.get("review_context_json"))

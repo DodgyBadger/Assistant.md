@@ -49,6 +49,11 @@ def _image_tokens(content: object) -> int:
     if not isinstance(content, BinaryContent) or not content.is_image:
         return 0
     dimensions = read_image_dimensions(content.data)
+    return estimate_image_tokens(dimensions)
+
+
+def estimate_image_tokens(dimensions: tuple[int, int] | None) -> int:
+    """Budget a visual occurrence from stored dimensions without reading image data."""
     if dimensions is None:
         # Legacy persisted images can predate validation at admission.
         return _UNKNOWN_IMAGE_TOKENS

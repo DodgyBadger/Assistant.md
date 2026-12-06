@@ -308,8 +308,9 @@ async def get_compaction_status(
 ) -> ChatHistoryCompactionStatus:
     """Return the current compaction status for one chat session."""
     chat_store = store or ChatStore()
-    messages = chat_store.get_history(session_id, vault_name) or []
-    estimated_tokens = estimate_history_tokens(messages)
+    stored = chat_store.get_stored_messages(session_id, vault_name, metadata_only=True)
+    messages = [row.message for row in stored]
+    estimated_tokens = sum(row.estimated_tokens or 0 for row in stored)
     threshold = get_compaction_high_watermark_tokens()
     strategy = resolve_session_compaction_strategy(
         store=chat_store,

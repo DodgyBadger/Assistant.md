@@ -574,6 +574,7 @@ def _project_canonical_display_boundaries(
     canonical_messages = _chat_store.get_stored_messages_range(
         session_id,
         vault_name,
+        metadata_only=True,
         after_sequence_index=boundaries[0][0] - 1,
         through_sequence_index=boundaries[-1][1],
     )
@@ -862,7 +863,7 @@ def _fork_chat_session(
     source_session = _require_chat_session_access(vault_name, source_session_id)
 
     source_messages = _chat_store.get_stored_messages(
-        source_session_id, vault_name, mode="raw"
+        source_session_id, vault_name, mode="raw", metadata_only=True
     )
     canonical_fork_points = canonical_assistant_fork_points(source_messages)
     if not canonical_fork_points:
@@ -987,7 +988,7 @@ def get_chat_session_detail(
     messages = (
         []
         if timeline is not None
-        else _chat_store.get_stored_messages(session_id, vault_name)
+        else _chat_store.get_stored_messages(session_id, vault_name, metadata_only=True)
     )
     canonical_fork_points = canonical_assistant_fork_points(messages)
     declaration_counts = (
@@ -1003,7 +1004,7 @@ def get_chat_session_detail(
     metadata = _chat_store.get_session_metadata(session_id, vault_name)
     latest_failure = _chat_session_failure_info(metadata.get("latest_turn_failure"))
     pending_review = get_pending_deferred_review(
-        vault_name=vault_name, session_id=session_id
+        vault_name=vault_name, session_id=session_id, include_resume_messages=False
     )
     return ChatSessionDetailResponse(
         session_id=session_id,
@@ -1083,6 +1084,7 @@ def get_chat_tool_call_detail(
         messages = _chat_store.get_stored_messages_range(
             session_id,
             vault_name,
+            metadata_only=True,
             after_sequence_index=-1,
             through_sequence_index=checkpoint.last_message_sequence_index,
         )

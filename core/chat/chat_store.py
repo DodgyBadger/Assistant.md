@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import Any, Literal, cast
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
@@ -24,12 +24,13 @@ from pydantic_core import to_jsonable_python
 
 from core.chat.image_storage import (
     ImageOwner,
-    ImageStorageError,
     copy_owner,
     decode_message,
     decode_messages,
     encode_message,
     encode_messages,
+    inspect_message,
+    metadata_fingerprint,
     metadata_message,
 )
 from core.chat.tool_history import (
@@ -102,6 +103,8 @@ class StoredChatMessage:
     created_at: str
     message_json: str
     message: ModelMessage
+    estimated_tokens: int | None = None
+    image_bytes: int = 0
 
     @property
     def tool_call_ids(self) -> tuple[str, ...]:
@@ -273,14 +276,16 @@ class ChatStore:
         limit: int | None = None,
         mode: HistoryMode = "effective",
         connection: sqlite3.Connection | None = None,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
-        """Return stored chat messages with persistence metadata."""
+        """Return stored messages; metadata-only views must never be replayed to a model."""
         return self._fetch_messages(
             session_id=session_id,
             vault_name=vault_name,
             limit=limit,
             mode=mode,
             connection=connection,
+            metadata_only=metadata_only,
         )
 
     def get_stored_messages_range(
@@ -291,6 +296,7 @@ class ChatStore:
         after_sequence_index: int,
         through_sequence_index: int,
         connection: sqlite3.Connection | None = None,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         """Return one canonical raw-message interval ``(after, through]``."""
         if through_sequence_index <= after_sequence_index:
@@ -304,6 +310,7 @@ class ChatStore:
                     vault_name=vault_name,
                     after_sequence_index=after_sequence_index,
                     through_sequence_index=through_sequence_index,
+                    metadata_only=metadata_only,
                 )
             finally:
                 conn.close()
@@ -313,6 +320,7 @@ class ChatStore:
             vault_name=vault_name,
             after_sequence_index=after_sequence_index,
             through_sequence_index=through_sequence_index,
+            metadata_only=metadata_only,
         )
 
     def get_canonical_display_rows_before(
@@ -2217,6 +2225,7 @@ class ChatStore:
         limit: int | None = None,
         mode: HistoryMode = "effective",
         connection: sqlite3.Connection | None = None,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         _validate_history_mode(mode)
         conn = connection or self._connect()
@@ -2227,12 +2236,14 @@ class ChatStore:
                     session_id=session_id,
                     vault_name=vault_name,
                     limit=limit,
+                    metadata_only=metadata_only,
                 )
             return self._fetch_effective_messages_from_conn(
                 conn,
                 session_id=session_id,
                 vault_name=vault_name,
                 limit=limit,
+                metadata_only=metadata_only,
             )
         finally:
             if connection is None:
@@ -2245,6 +2256,7 @@ class ChatStore:
         session_id: str,
         vault_name: str,
         limit: int | None = None,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         checkpoint = self._latest_context_checkpoint(
             conn,
@@ -2257,18 +2269,21 @@ class ChatStore:
                 session_id=session_id,
                 vault_name=vault_name,
                 limit=limit,
+                metadata_only=metadata_only,
             )
         replacement = self._checkpoint_replacement_messages(
             conn,
             checkpoint,
             session_id=session_id,
             vault_name=vault_name,
+            metadata_only=metadata_only,
         )
         raw_after = self._fetch_raw_messages_from_conn(
             conn,
             session_id=session_id,
             vault_name=vault_name,
             after_sequence_index=checkpoint.last_message_sequence_index,
+            metadata_only=metadata_only,
         )
         messages = [*replacement, *raw_after]
         if limit is not None:
@@ -2284,6 +2299,7 @@ class ChatStore:
         limit: int | None = None,
         after_sequence_index: int | None = None,
         through_sequence_index: int | None = None,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         sequence_filter = ""
         params: list[Any] = [session_id, vault_name]
@@ -2327,6 +2343,7 @@ class ChatStore:
             conn=conn,
             session_id=session_id,
             vault_name=vault_name,
+            metadata_only=metadata_only,
         )
 
     def _checkpoint_replacement_messages(
@@ -2336,16 +2353,45 @@ class ChatStore:
         *,
         session_id: str,
         vault_name: str,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         try:
-            messages = decode_messages(
-                conn,
-                ImageOwner(
-                    vault_name, session_id, "checkpoint", checkpoint.checkpoint_id
-                ),
-                checkpoint.replacement_history_json,
+            encoded_messages = (
+                [
+                    json.dumps(payload)
+                    for payload in json.loads(checkpoint.replacement_history_json)
+                ]
+                if metadata_only
+                else []
             )
-        except (ValidationError, ImageStorageError) as exc:
+            projections = (
+                [
+                    inspect_message(
+                        conn,
+                        ImageOwner(
+                            vault_name,
+                            session_id,
+                            "checkpoint",
+                            checkpoint.checkpoint_id,
+                        ),
+                        encoded,
+                    )
+                    for encoded in encoded_messages
+                ]
+                if metadata_only
+                else []
+            )
+            if metadata_only:
+                messages = [projection.message for projection in projections]
+            else:
+                messages = decode_messages(
+                    conn,
+                    ImageOwner(
+                        vault_name, session_id, "checkpoint", checkpoint.checkpoint_id
+                    ),
+                    checkpoint.replacement_history_json,
+                )
+        except (ValueError, TypeError) as exc:
             error = ChatHistoryCorruptionError(
                 session_id=session_id,
                 vault_name=vault_name,
@@ -2372,8 +2418,10 @@ class ChatStore:
             conn,
             checkpoint=checkpoint,
             messages=messages,
+            replacement_json=encoded_messages if metadata_only else None,
             session_id=session_id,
             vault_name=vault_name,
+            metadata_only=metadata_only,
         )
         stored_messages: list[StoredChatMessage] = []
         for sequence_index, message in enumerate(messages):
@@ -2390,10 +2438,20 @@ class ChatStore:
                     role=role,
                     content_text=content_text,
                     created_at=checkpoint.created_at,
-                    message_json=_MODEL_MESSAGE_ADAPTER.dump_json(message).decode(
-                        "utf-8"
+                    message_json=(
+                        encoded_messages[sequence_index]
+                        if metadata_only
+                        else _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
                     ),
                     message=message,
+                    estimated_tokens=(
+                        projections[sequence_index].estimated_tokens
+                        if metadata_only
+                        else None
+                    ),
+                    image_bytes=(
+                        projections[sequence_index].image_bytes if metadata_only else 0
+                    ),
                 )
             )
         return stored_messages
@@ -2406,6 +2464,8 @@ class ChatStore:
         messages: list[ModelMessage],
         session_id: str,
         vault_name: str,
+        metadata_only: bool = False,
+        replacement_json: list[str] | None = None,
     ) -> list[int | None]:
         """Resolve canonical origins, including legacy checkpoint compatibility."""
         encoded = checkpoint.replacement_source_sequence_indexes_json
@@ -2417,8 +2477,10 @@ class ChatStore:
                     session_id=session_id,
                     vault_name=vault_name,
                     messages=messages,
+                    replacement_json=replacement_json,
                     origins=parsed_origins,
                     last_message_sequence_index=checkpoint.last_message_sequence_index,
+                    metadata_only=metadata_only,
                 )
             except ValueError as exc:
                 error = ChatHistoryCorruptionError(
@@ -2443,44 +2505,68 @@ class ChatStore:
                 )
                 raise error from exc
 
-        serialized_messages = [
-            _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
-            for message in messages
-        ]
-        candidate_json = json.dumps(
-            list(dict.fromkeys(serialized_messages)),
-            ensure_ascii=False,
-        )
-        raw = conn.execute(
-            """
-            SELECT sequence_index, message_json
-            FROM chat_messages
-            WHERE session_id = ? AND vault_name = ?
-              AND sequence_index <= ?
-              AND (message_json IN (
-                  SELECT value FROM json_each(?)
-              ) OR json_type(message_json, '$._assistantmd_images') = 'object')
-            ORDER BY sequence_index ASC
-            """,
-            (
-                session_id,
-                vault_name,
-                checkpoint.last_message_sequence_index,
-                candidate_json,
-            ),
-        ).fetchall()
-        candidates_by_json: dict[str, list[int]] = {}
-        for sequence_index, message_json in raw:
-            if '"_assistantmd_images"' in message_json:
-                native = decode_message(
-                    conn,
-                    ImageOwner(vault_name, session_id, "message", str(sequence_index)),
-                    str(message_json),
-                )
-                message_json = _MODEL_MESSAGE_ADAPTER.dump_json(native).decode("utf-8")
-            candidates_by_json.setdefault(str(message_json), []).append(
-                int(sequence_index)
+        candidates_by_json: dict[str, list[int]]
+        if metadata_only:
+            if replacement_json is None:
+                raise ValueError("Metadata origin resolution requires stored messages")
+            serialized_messages = [
+                metadata_fingerprint(encoded) for encoded in replacement_json
+            ]
+            canonical_candidates = self._fetch_raw_messages_from_conn(
+                conn,
+                session_id=session_id,
+                vault_name=vault_name,
+                through_sequence_index=checkpoint.last_message_sequence_index,
+                metadata_only=True,
             )
+            candidates_by_json = {}
+            for candidate in canonical_candidates:
+                candidates_by_json.setdefault(
+                    metadata_fingerprint(candidate.message_json), []
+                ).append(candidate.sequence_index)
+        else:
+            serialized_messages = [
+                _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
+                for message in messages
+            ]
+            candidate_json = json.dumps(
+                list(dict.fromkeys(serialized_messages)),
+                ensure_ascii=False,
+            )
+            raw = conn.execute(
+                """
+                SELECT sequence_index, message_json
+                FROM chat_messages
+                WHERE session_id = ? AND vault_name = ?
+                  AND sequence_index <= ?
+                  AND (message_json IN (
+                      SELECT value FROM json_each(?)
+                  ) OR json_type(message_json, '$._assistantmd_images') = 'object')
+                ORDER BY sequence_index ASC
+                """,
+                (
+                    session_id,
+                    vault_name,
+                    checkpoint.last_message_sequence_index,
+                    candidate_json,
+                ),
+            ).fetchall()
+            candidates_by_json = {}
+            for sequence_index, message_json in raw:
+                if '"_assistantmd_images"' in message_json:
+                    native = decode_message(
+                        conn,
+                        ImageOwner(
+                            vault_name, session_id, "message", str(sequence_index)
+                        ),
+                        str(message_json),
+                    )
+                    message_json = _MODEL_MESSAGE_ADAPTER.dump_json(native).decode(
+                        "utf-8"
+                    )
+                candidates_by_json.setdefault(str(message_json), []).append(
+                    int(sequence_index)
+                )
         resolved_origins: list[int | None] = []
         previous_origin = -1
         for message_json in serialized_messages:
@@ -2506,6 +2592,8 @@ class ChatStore:
         messages: list[ModelMessage],
         origins: object,
         last_message_sequence_index: int,
+        metadata_only: bool = False,
+        replacement_json: list[str] | None = None,
     ) -> list[int | None]:
         """Require explicit origins to identify ordered canonical messages."""
         validated_origins = _aligned_checkpoint_replacement_origins(messages, origins)
@@ -2533,12 +2621,21 @@ class ChatStore:
             vault_name=vault_name,
             after_sequence_index=canonical_origins[0] - 1,
             through_sequence_index=canonical_origins[-1],
+            metadata_only=metadata_only,
         )
         canonical_by_origin = {
-            item.sequence_index: _MODEL_MESSAGE_ADAPTER.dump_json(item.message)
+            item.sequence_index: (
+                metadata_fingerprint(item.message_json)
+                if metadata_only
+                else _MODEL_MESSAGE_ADAPTER.dump_json(item.message)
+            )
             for item in canonical_messages
         }
-        for message, origin in zip(messages, validated_origins, strict=True):
+        if metadata_only and replacement_json is None:
+            raise ValueError("Metadata origin validation requires stored messages")
+        for index, (message, origin) in enumerate(
+            zip(messages, validated_origins, strict=True)
+        ):
             if origin is None:
                 continue
             canonical_message_json = canonical_by_origin.get(origin)
@@ -2546,7 +2643,12 @@ class ChatStore:
                 raise ValueError(
                     "Checkpoint replacement origin must identify an existing canonical message"
                 )
-            if _MODEL_MESSAGE_ADAPTER.dump_json(message) != canonical_message_json:
+            actual = (
+                metadata_fingerprint(replacement_json[index])
+                if metadata_only and replacement_json is not None
+                else _MODEL_MESSAGE_ADAPTER.dump_json(message)
+            )
+            if actual != canonical_message_json:
                 raise ValueError(
                     "Checkpoint replacement must match its canonical message origin"
                 )
@@ -2559,6 +2661,7 @@ class ChatStore:
         conn: sqlite3.Connection,
         session_id: str,
         vault_name: str,
+        metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         messages: list[StoredChatMessage] = []
         image_cache: dict[str, bytes] = {}
@@ -2573,13 +2676,29 @@ class ChatStore:
                 message_json,
             ) = row
             try:
-                message = decode_message(
-                    conn,
-                    ImageOwner(vault_name, session_id, "message", str(sequence_index)),
-                    str(message_json),
-                    image_cache=image_cache,
+                projection = (
+                    inspect_message(
+                        conn,
+                        ImageOwner(
+                            vault_name, session_id, "message", str(sequence_index)
+                        ),
+                        str(message_json),
+                    )
+                    if metadata_only
+                    else None
                 )
-            except (ValidationError, ImageStorageError) as exc:
+                if projection is not None:
+                    message = projection.message
+                else:
+                    message = decode_message(
+                        conn,
+                        ImageOwner(
+                            vault_name, session_id, "message", str(sequence_index)
+                        ),
+                        str(message_json),
+                        image_cache=image_cache,
+                    )
+            except (ValueError, TypeError) as exc:
                 error = ChatHistoryCorruptionError(
                     session_id=session_id,
                     vault_name=vault_name,
@@ -2608,10 +2727,18 @@ class ChatStore:
                     direction=str(direction),
                     message_type=str(message_type),
                     role=str(role),
-                    content_text=str(content_text or ""),
+                    content_text=(
+                        extract_role_and_text(message)[1]
+                        if metadata_only
+                        else str(content_text or "")
+                    ),
                     created_at=str(created_at or ""),
                     message_json=str(message_json),
                     message=message,
+                    estimated_tokens=(
+                        projection.estimated_tokens if projection else None
+                    ),
+                    image_bytes=projection.image_bytes if projection else 0,
                 )
             )
         return messages

@@ -3782,10 +3782,15 @@
     {
       "path": "scenarios/integration/core/test_chat_image_storage.py",
       "kind": "behavioral",
-      "sha256": "fccb6a61049007dae93ea9b5d225da4057b57d69b7f033338bde8b59638da4df",
+      "sha256": "2688b7f23f1024c7c7c498f2b722be1d40eeeddaab35b775bb3bb909ea27e6d6",
       "tests": [
         "test_image_ownership_survives_fork_review_and_backup"
       ]
+    },
+    {
+      "path": "support/memory/image_storage_reads.py",
+      "kind": "support",
+      "sha256": "ea23719d83c2fae0f81a3288842815d78a9fd21567842157c14b9a84ec937d4f"
     }
   ]
 }

@@ -110,7 +110,7 @@ def encode_message(
         return _ADAPTER.dump_json(message).decode()
     if not conn.in_transaction:
         raise ImageStorageError("Image persistence requires an owning transaction")
-    exclusions: dict[str, Any] = {"parts": {}}
+    exclusions = _image_exclusions(slots)
     manifest = []
     for part_index, item_index, image in slots:
         digest = hashlib.sha256(image.data).hexdigest()
@@ -132,11 +132,6 @@ def encode_message(
             (vault_name,session_id,owner_kind,owner_key,digest) VALUES (?,?,?,?,?)""",
             (*owner.parameters, digest),
         )
-        part_exclusion = exclusions["parts"].setdefault(part_index, {"content": {}})
-        if item_index is None:
-            part_exclusion["content"] = {"data"}
-        else:
-            part_exclusion["content"][item_index] = {"data"}
         manifest.append({"part": part_index, "item": item_index, "digest": digest})
     payload = _ADAPTER.dump_python(message, mode="json", exclude=exclusions)
     for entry in manifest:
@@ -258,7 +253,7 @@ def decode_message(
 def metadata_message(encoded: str) -> ModelMessage:
     """Build a text/protocol projection without opening image BLOBs; never replay it."""
     if _MANIFEST not in encoded:
-        return _ADAPTER.validate_json(encoded)
+        return _project_native(_ADAPTER.validate_json(encoded))
     return _resolve(json.loads(encoded), lambda digest: b"")
 
 
@@ -285,6 +280,121 @@ def decode_messages(
         decode_message(conn, owner, json.dumps(payload), image_cache=cache)
         for payload in payloads
     ]
+
+
+@dataclass(frozen=True)
+class ImageHistoryProjection:
+    """Text/protocol view and original-size accounting; never use for model replay."""
+
+    message: ModelMessage
+    estimated_tokens: int
+    image_bytes: int
+
+
+def _image_exclusions(
+    slots: list[tuple[int, int | None, BinaryContent]],
+) -> dict[str, Any]:
+    exclusions: dict[str, Any] = {"parts": {}}
+    for part, item, _image in slots:
+        excluded = exclusions["parts"].setdefault(part, {"content": {}})
+        if item is None:
+            excluded["content"] = {"data"}
+        else:
+            excluded["content"][item] = {"data"}
+    return exclusions
+
+
+def _project_native(message: ModelMessage) -> ModelMessage:
+    slots = _image_slots(message)
+    if not slots:
+        return message
+    payload = _ADAPTER.dump_python(
+        message, mode="json", exclude=_image_exclusions(slots)
+    )
+    for part, item, _image in slots:
+        content = payload["parts"][part]["content"]
+        value = content if item is None else content[item]
+        value["data"] = b""
+    return _ADAPTER.validate_python(payload)
+
+
+def inspect_message(
+    conn: sqlite3.Connection, owner: ImageOwner, encoded: str
+) -> ImageHistoryProjection:
+    """Read owned lengths/dimensions, without reading converted image originals."""
+    from core.utils.history_tokens import estimate_history_tokens, estimate_image_tokens
+
+    if _MANIFEST not in encoded:
+        native = _ADAPTER.validate_json(encoded)
+        return ImageHistoryProjection(
+            _project_native(native),
+            estimate_history_tokens([native]),
+            sum(len(image.data) for _, _, image in _image_slots(native)),
+        )
+    original_bytes = 0
+    token_adjustment = 0
+
+    def metadata(digest: str) -> bytes:
+        nonlocal original_bytes, token_adjustment
+        cursor = conn.cursor()
+        cursor.row_factory = None
+        row = cursor.execute(
+            """SELECT blob.byte_length, blob.width, blob.height
+            FROM chat_image_blobs AS blob JOIN chat_image_owners AS owned USING (vault_name,digest)
+            WHERE owned.vault_name=? AND owned.session_id=? AND owned.owner_kind=?
+                AND owned.owner_key=? AND owned.digest=?""",
+            (*owner.parameters, digest),
+        ).fetchone()
+        if row is None:
+            raise ImageStorageError(
+                "Image metadata is missing or not owned by this record"
+            )
+        original_bytes += int(row[0])
+        dimensions = (
+            (int(row[1]), int(row[2]))
+            if row[1] is not None and row[2] is not None
+            else None
+        )
+        token_adjustment += estimate_image_tokens(dimensions) - estimate_image_tokens(
+            None
+        )
+        return b""
+
+    message = _resolve(json.loads(encoded), metadata)
+    return ImageHistoryProjection(
+        message, estimate_history_tokens([message]) + token_adjustment, original_bytes
+    )
+
+
+def metadata_fingerprint(encoded: str) -> str:
+    """Compare native message semantics using full image digests, without BLOB reads."""
+    payload = json.loads(encoded)
+    manifest = payload.get(_MANIFEST) if isinstance(payload, dict) else None
+    if manifest is not None:
+        message = _resolve(payload, lambda digest: b"")
+        images = sorted(
+            manifest["images"],
+            key=lambda entry: (
+                entry["part"],
+                -1 if entry["item"] is None else entry["item"],
+            ),
+        )
+    else:
+        message = _ADAPTER.validate_json(encoded)
+        images = [
+            {
+                "part": part,
+                "item": item,
+                "digest": hashlib.sha256(image.data).hexdigest(),
+            }
+            for part, item, image in _image_slots(message)
+        ]
+        message = _project_native(message)
+    return hashlib.sha256(
+        to_json(
+            {"message": _ADAPTER.dump_python(message, mode="json"), "images": images}
+        )
+    ).hexdigest()
 
 
 def copy_owner(

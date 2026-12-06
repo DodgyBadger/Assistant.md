@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from validation.support.application import Application
+from validation.support.memory.image_storage_reads import image_blob_reads
 
 pytestmark = pytest.mark.scenario
 
@@ -103,6 +104,25 @@ async def test_image_ownership_survives_fork_review_and_backup(
         resume_messages=store.get_history(child, vault.name),
         resume_config={},
     )
+    from core.utils.history_tokens import estimate_history_tokens
+
+    with image_blob_reads() as native_reads:
+        expected_tokens = estimate_history_tokens(store.get_history(child, vault.name))
+    assert native_reads, "The observer must detect actual native hydration"
+    with image_blob_reads() as view_reads:
+        detail = app.request(
+            f"/api/chat/sessions/{child}", params={"vault_name": vault.name}
+        )
+        status = app.request(
+            f"/api/chat/sessions/{child}/compaction-status",
+            params={"vault_name": vault.name},
+        )
+    assert detail.status_code == 200 and detail.json()["pending_review"]
+    assert (
+        status.status_code == 200
+        and status.json()["estimated_tokens_before"] == expected_tokens
+    )
+    assert not view_reads, "History display and status read original image BLOBs"
     store.delete_sessions(vault.name, session_id=source)
     assert store.get_history(child, vault.name)[1].parts[0].content[1].data == original
     assert (
