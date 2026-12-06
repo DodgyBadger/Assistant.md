@@ -32,6 +32,7 @@ from core.chat.image_storage import (
     inspect_message,
     metadata_fingerprint,
     metadata_message,
+    native_fingerprint,
 )
 from core.chat.tool_history import (
     ToolHistoryInvocation,
@@ -2505,68 +2506,25 @@ class ChatStore:
                 )
                 raise error from exc
 
-        candidates_by_json: dict[str, list[int]]
-        if metadata_only:
-            if replacement_json is None:
-                raise ValueError("Metadata origin resolution requires stored messages")
-            serialized_messages = [
-                metadata_fingerprint(encoded) for encoded in replacement_json
-            ]
-            canonical_candidates = self._fetch_raw_messages_from_conn(
-                conn,
-                session_id=session_id,
-                vault_name=vault_name,
-                through_sequence_index=checkpoint.last_message_sequence_index,
-                metadata_only=True,
-            )
-            candidates_by_json = {}
-            for candidate in canonical_candidates:
-                candidates_by_json.setdefault(
-                    metadata_fingerprint(candidate.message_json), []
-                ).append(candidate.sequence_index)
-        else:
-            serialized_messages = [
-                _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
-                for message in messages
-            ]
-            candidate_json = json.dumps(
-                list(dict.fromkeys(serialized_messages)),
-                ensure_ascii=False,
-            )
-            raw = conn.execute(
-                """
-                SELECT sequence_index, message_json
-                FROM chat_messages
-                WHERE session_id = ? AND vault_name = ?
-                  AND sequence_index <= ?
-                  AND (message_json IN (
-                      SELECT value FROM json_each(?)
-                  ) OR json_type(message_json, '$._assistantmd_images') = 'object')
-                ORDER BY sequence_index ASC
-                """,
-                (
-                    session_id,
-                    vault_name,
-                    checkpoint.last_message_sequence_index,
-                    candidate_json,
-                ),
-            ).fetchall()
-            candidates_by_json = {}
-            for sequence_index, message_json in raw:
-                if '"_assistantmd_images"' in message_json:
-                    native = decode_message(
-                        conn,
-                        ImageOwner(
-                            vault_name, session_id, "message", str(sequence_index)
-                        ),
-                        str(message_json),
-                    )
-                    message_json = _MODEL_MESSAGE_ADAPTER.dump_json(native).decode(
-                        "utf-8"
-                    )
-                candidates_by_json.setdefault(str(message_json), []).append(
-                    int(sequence_index)
-                )
+        if metadata_only and replacement_json is None:
+            raise ValueError("Metadata origin resolution requires stored messages")
+        serialized_messages = (
+            [metadata_fingerprint(encoded) for encoded in replacement_json]
+            if metadata_only and replacement_json is not None
+            else [native_fingerprint(message) for message in messages]
+        )
+        canonical_candidates = self._fetch_raw_messages_from_conn(
+            conn,
+            session_id=session_id,
+            vault_name=vault_name,
+            through_sequence_index=checkpoint.last_message_sequence_index,
+            metadata_only=True,
+        )
+        candidates_by_json: dict[str, list[int]] = {}
+        for candidate in canonical_candidates:
+            candidates_by_json.setdefault(
+                metadata_fingerprint(candidate.message_json), []
+            ).append(candidate.sequence_index)
         resolved_origins: list[int | None] = []
         previous_origin = -1
         for message_json in serialized_messages:
@@ -2621,14 +2579,10 @@ class ChatStore:
             vault_name=vault_name,
             after_sequence_index=canonical_origins[0] - 1,
             through_sequence_index=canonical_origins[-1],
-            metadata_only=metadata_only,
+            metadata_only=True,
         )
         canonical_by_origin = {
-            item.sequence_index: (
-                metadata_fingerprint(item.message_json)
-                if metadata_only
-                else _MODEL_MESSAGE_ADAPTER.dump_json(item.message)
-            )
+            item.sequence_index: metadata_fingerprint(item.message_json)
             for item in canonical_messages
         }
         if metadata_only and replacement_json is None:
@@ -2646,7 +2600,7 @@ class ChatStore:
             actual = (
                 metadata_fingerprint(replacement_json[index])
                 if metadata_only and replacement_json is not None
-                else _MODEL_MESSAGE_ADAPTER.dump_json(message)
+                else native_fingerprint(message)
             )
             if actual != canonical_message_json:
                 raise ValueError(

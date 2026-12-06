@@ -47,6 +47,17 @@ class Handler(BaseHTTPRequestHandler):
                 [chunk(delta, None), chunk({}, "tool_calls"), b"data: [DONE]\n\n"]
             )
             return
+        if server.mode == "image_gate" and any(
+            isinstance(message.get("content"), list)
+            and any(
+                isinstance(part, dict) and part.get("type") == "image_url"
+                for part in message["content"]
+            )
+            for message in request["messages"]
+        ):
+            server.started.set()
+            if not server.release.wait(30):
+                return
         if server.mode == "disconnect":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

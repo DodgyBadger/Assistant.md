@@ -830,6 +830,16 @@ def get_chat_tool_calls_limit() -> int:
     return parsed if parsed > 0 else 0
 
 
+def get_image_memory_budget_bytes() -> int:
+    """Working allowance shared by image-bearing model runs; excludes app baseline."""
+    entry = get_general_settings().get("image_memory_budget_mb")
+    try:
+        megabytes = _setting_int(entry.value) if entry is not None else 768
+    except (TypeError, ValueError):
+        megabytes = 768
+    return max(16, megabytes) * 1024 * 1024
+
+
 def get_chat_model_requests_limit() -> int:
     """Return the max model requests per chat response; 0 disables the limit."""
     entry = get_general_settings().get("chat_model_requests_limit")

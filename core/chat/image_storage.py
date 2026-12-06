@@ -82,7 +82,8 @@ def ensure_image_schema(conn: sqlite3.Connection) -> None:
                 AND owner_key=CAST(OLD.{key} AS TEXT); END""")
 
 
-def _image_slots(message: ModelMessage) -> list[tuple[int, int | None, BinaryContent]]:
+def image_slots(message: ModelMessage) -> list[tuple[int, int | None, BinaryContent]]:
+    """Enumerate native image occurrences in replay-visible content positions."""
     slots: list[tuple[int, int | None, BinaryContent]] = []
     for index, part in enumerate(message.parts):
         if not isinstance(
@@ -105,7 +106,7 @@ def encode_message(
     conn: sqlite3.Connection, owner: ImageOwner, message: ModelMessage
 ) -> str:
     """Store bytes and links in the caller's transaction, without base64 expansion."""
-    slots = _image_slots(message)
+    slots = image_slots(message)
     if not slots:
         return _ADAPTER.dump_json(message).decode()
     if not conn.in_transaction:
@@ -305,7 +306,7 @@ def _image_exclusions(
 
 
 def _project_native(message: ModelMessage) -> ModelMessage:
-    slots = _image_slots(message)
+    slots = image_slots(message)
     if not slots:
         return message
     payload = _ADAPTER.dump_python(
@@ -329,7 +330,7 @@ def inspect_message(
         return ImageHistoryProjection(
             _project_native(native),
             estimate_history_tokens([native]),
-            sum(len(image.data) for _, _, image in _image_slots(native)),
+            sum(len(image.data) for _, _, image in image_slots(native)),
         )
     original_bytes = 0
     token_adjustment = 0
@@ -366,35 +367,38 @@ def inspect_message(
     )
 
 
-def metadata_fingerprint(encoded: str) -> str:
-    """Compare native message semantics using full image digests, without BLOB reads."""
-    payload = json.loads(encoded)
-    manifest = payload.get(_MANIFEST) if isinstance(payload, dict) else None
-    if manifest is not None:
-        message = _resolve(payload, lambda digest: b"")
-        images = sorted(
-            manifest["images"],
-            key=lambda entry: (
-                entry["part"],
-                -1 if entry["item"] is None else entry["item"],
-            ),
-        )
-    else:
-        message = _ADAPTER.validate_json(encoded)
-        images = [
-            {
-                "part": part,
-                "item": item,
-                "digest": hashlib.sha256(image.data).hexdigest(),
-            }
-            for part, item, image in _image_slots(message)
-        ]
-        message = _project_native(message)
+def _fingerprint_shape(message: ModelMessage, images: list[dict[str, Any]]) -> str:
     return hashlib.sha256(
         to_json(
             {"message": _ADAPTER.dump_python(message, mode="json"), "images": images}
         )
     ).hexdigest()
+
+
+def native_fingerprint(message: ModelMessage) -> str:
+    """Fingerprint already-loaded native semantics without encoding image bytes."""
+    images = [
+        {"part": part, "item": item, "digest": hashlib.sha256(image.data).hexdigest()}
+        for part, item, image in image_slots(message)
+    ]
+    return _fingerprint_shape(_project_native(message), images)
+
+
+def metadata_fingerprint(encoded: str) -> str:
+    """Compare native message semantics using full image digests, without BLOB reads."""
+    payload = json.loads(encoded)
+    manifest = payload.get(_MANIFEST) if isinstance(payload, dict) else None
+    if manifest is None:
+        return native_fingerprint(_ADAPTER.validate_json(encoded))
+    message = _resolve(payload, lambda digest: b"")
+    images = sorted(
+        manifest["images"],
+        key=lambda entry: (
+            entry["part"],
+            -1 if entry["item"] is None else entry["item"],
+        ),
+    )
+    return _fingerprint_shape(message, images)
 
 
 def copy_owner(

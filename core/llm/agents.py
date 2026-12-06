@@ -10,9 +10,11 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from core.constants import DEFAULT_TOOL_RETRIES
+from core.llm.capabilities.image_memory import ImageMemoryCapability
 from core.llm.model_factory import build_model_instance
 from core.llm.model_selection import ModelExecutionSpec
 from core.llm.thinking import ThinkingValue
+from core.runtime.state import has_runtime_context
 from core.settings import get_default_model_thinking
 from core.settings.store import get_general_settings
 
@@ -101,8 +103,11 @@ async def create_agent(
         agent_kwargs["tools"] = tools
     if output_type is not None:
         agent_kwargs["output_type"] = output_type
-    if capabilities:
-        agent_kwargs["capabilities"] = capabilities
+    run_capabilities = list(capabilities or [])
+    if has_runtime_context():
+        run_capabilities.append(ImageMemoryCapability())
+    if run_capabilities:
+        agent_kwargs["capabilities"] = run_capabilities
 
     agent = Agent(**agent_kwargs)
 

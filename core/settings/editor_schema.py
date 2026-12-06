@@ -79,6 +79,7 @@ _POSITIVE_SETTINGS = {
     "ingestion_worker_batch_size",
 }
 _BOUNDS = {
+    "image_memory_budget_mb": (16, 16384),
     "model_stream_retries": (0, 5),
     "model_stream_idle_timeout_seconds": (0, 3600),
     "model_stream_retry_base_delay_seconds": (0, 300),

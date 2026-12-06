@@ -34,6 +34,7 @@ from core.mcp.oauth import MCPOAuthCoordinator
 from core.runtime.background import RuntimeBackgroundSpawner
 from core.runtime.buffers import BufferStore
 from core.runtime.execution_tasks import TaskCoordinator
+from core.runtime.image_memory import ImageMemoryBudget
 from core.runtime.task_access import ExecutionTaskAccessService
 from core.runtime.task_runner import ExecutionTaskRunner
 from core.runtime.workflow_governor import WorkflowGovernor
@@ -98,6 +99,7 @@ class RuntimeContext:
     boot_id: int
     started_at: datetime
     last_config_reload: datetime | None = None
+    image_memory: ImageMemoryBudget = field(default_factory=ImageMemoryBudget)
     session_buffers: dict[str, BufferStore] = field(default_factory=dict)
     background_tasks: set[asyncio.Task] = field(default_factory=set)
 

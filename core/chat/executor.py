@@ -38,6 +38,7 @@ from core.constants import REGULAR_CHAT_INSTRUCTIONS
 from core.identity import ExecutionAuthority, require_current_execution_authority
 from core.llm.agents import create_agent
 from core.llm.capabilities.factory import build_chat_capabilities
+from core.llm.capabilities.image_memory import history_image_bytes
 from core.llm.capabilities.mcp_tools import (
     MCPChatCapabilities,
     acquire_mcp_chat_capabilities,
@@ -55,6 +56,7 @@ from core.logger import UnifiedLogger
 from core.mcp import MCPReadinessSnapshot, MCPUnavailableConnection
 from core.runtime.buffers import BufferStore
 from core.runtime.execution_tasks import get_current_execution_task
+from core.runtime.image_memory import ImageMemoryLease
 from core.runtime.state import get_runtime_context, has_runtime_context
 from core.settings import (
     get_chat_model_requests_limit,
@@ -154,6 +156,7 @@ class PreparedChatExecution:
     mcp_unavailable: tuple[MCPUnavailableConnection, ...] = ()
     has_mcp_tools: bool = False
     has_advanced_shell: bool = False
+    image_memory_lease: ImageMemoryLease | None = None
 
     @property
     def has_effective_tools(self) -> bool:
@@ -161,12 +164,16 @@ class PreparedChatExecution:
         return bool(self.tools) or self.has_mcp_tools or self.has_advanced_shell
 
     async def close(self) -> None:
-        """Release execution-scoped MCP catalog leases."""
-        if self.mcp_snapshot is None:
-            return
-        snapshot = self.mcp_snapshot
-        self.mcp_snapshot = None
-        await snapshot.close()
+        """Release execution-scoped catalog and image-memory leases."""
+        try:
+            if self.mcp_snapshot is not None:
+                snapshot = self.mcp_snapshot
+                self.mcp_snapshot = None
+                await snapshot.close()
+        finally:
+            if self.image_memory_lease is not None:
+                self.image_memory_lease.close()
+                self.image_memory_lease = None
 
     def resume_config(self) -> dict[str, Any]:
         """Return JSON-safe config needed to resume a deferred review."""
@@ -786,6 +793,7 @@ class ChatRunDeps:
     """Per-run dependencies/caches for chat agents."""
 
     authority: ExecutionAuthority
+    image_memory_lease: ImageMemoryLease | None = None
     context_manager_cache: dict[str, Any] = field(default_factory=dict)
     context_manager_now: datetime | None = None
     buffer_store: BufferStore = field(default_factory=BufferStore)
@@ -946,6 +954,45 @@ def _validate_image_capability(
     )
 
 
+async def _reserve_chat_image_memory(
+    *,
+    session_id: str,
+    vault_name: str,
+    vault_path: str,
+    image_paths: list[str] | None,
+    image_uploads: list[UploadedImageAttachment] | None,
+    message_history_override: list[ModelMessage] | None,
+) -> ImageMemoryLease:
+    if message_history_override is None:
+        original_bytes = sum(
+            row.image_bytes
+            for row in _CHAT_STORE.get_stored_messages(
+                session_id, vault_name, metadata_only=True
+            )
+        )
+    else:
+        original_bytes = history_image_bytes(message_history_override)
+    root = Path(vault_path).resolve()
+    seen: set[Path] = set()
+    for value in image_paths or []:
+        if not value.strip():
+            continue
+        candidate = (root / value).resolve()
+        if not candidate.is_relative_to(root):
+            raise ValueError("An attached image path is outside the vault")
+        if not candidate.is_file():
+            raise ValueError(f"Image file not found: {value}")
+        if candidate not in seen:
+            size = candidate.stat().st_size
+            _check_image_size(value, size)
+            original_bytes += size
+            seen.add(candidate)
+    for upload in image_uploads or []:
+        _check_image_size(upload.display_name, len(upload.content.data))
+        original_bytes += len(upload.content.data)
+    return await get_runtime_context().image_memory.acquire(original_bytes)
+
+
 async def _prepare_chat_execution(
     vault_name: str,
     vault_path: str,
@@ -964,94 +1011,109 @@ async def _prepare_chat_execution(
     """Perform chat preflight before either sync or streaming execution begins."""
     model = resolve_chat_model_alias(model, session_id=session_id)
     _validate_image_capability(model, image_paths, image_uploads)
-    workspace_path = _CHAT_STORE.get_session_workspace_path(session_id, vault_name)
-    base_instructions, tool_instructions, model_instance, tool_functions = (
-        _prepare_agent_config(
-            vault_name,
-            vault_path,
-            tools,
-            model,
-            thinking,
-            chat_mode=chat_mode,
-        )
-    )
-
-    user_prompt, prompt_for_history, attached_image_count = _resolve_image_prompt(
-        prompt_text=prompt,
-        history_prompt_text=display_prompt,
+    lease = await _reserve_chat_image_memory(
+        session_id=session_id,
+        vault_name=vault_name,
+        vault_path=vault_path,
         image_paths=image_paths,
         image_uploads=image_uploads,
-        vault_path=vault_path,
+        message_history_override=message_history_override,
     )
-    mcp_chat = await _acquire_chat_mcp_capabilities()
     try:
-        advanced_shell_tool = await _acquire_primary_chat_advanced_shell_tool()
-        if advanced_shell_tool is not None:
-            tool_functions.append(advanced_shell_tool)
-        capabilities = build_chat_capabilities(
-            vault_name=vault_name,
-            vault_path=vault_path,
-            session_id=session_id,
-            model_alias=model,
-            context_template=context_template,
-            now=_resolve_context_manager_now(),
-            workspace_path=workspace_path,
-            event_sink=_CHAT_STORE,
-            tools=tool_functions,
-            tool_instructions="",
-            history_processor_factory=build_context_manager_history_processor,
+        if lease.original_bytes:
+            _validate_image_capability(model, None, None, retained_image_count=1)
+        workspace_path = _CHAT_STORE.get_session_workspace_path(session_id, vault_name)
+        base_instructions, tool_instructions, model_instance, tool_functions = (
+            _prepare_agent_config(
+                vault_name,
+                vault_path,
+                tools,
+                model,
+                thinking,
+                chat_mode=chat_mode,
+            )
         )
-        if mcp_chat is not None:
-            capabilities.extend(mcp_chat.capabilities)
-        recovery = ChatRunRecoveryCoordinator.from_tools(tool_functions)
-        capabilities.append(recovery.capability(session_id=session_id))
-        agent = await create_agent(
-            model=model_instance,
-            output_type=[str, DeferredToolRequests],
-            capabilities=capabilities,
-        )
-        for instruction in primary_chat_instruction_layers(
-            base_instructions=base_instructions,
-            tool_instructions=tool_instructions,
-            has_advanced_shell=advanced_shell_tool is not None,
-        ):
-            agent.instructions(constant_instruction(instruction))
-        if mcp_chat is not None and (
-            unavailable_note := mcp_unavailable_instruction(mcp_chat.unavailable)
-        ):
-            agent.instructions(lambda: unavailable_note)
 
-        base_message_history = (
-            message_history_override
-            if message_history_override is not None
-            else _CHAT_STORE.get_history(session_id, vault_name)
+        user_prompt, prompt_for_history, attached_image_count = _resolve_image_prompt(
+            prompt_text=prompt,
+            history_prompt_text=display_prompt,
+            image_paths=image_paths,
+            image_uploads=image_uploads,
+            vault_path=vault_path,
         )
-        message_history = _with_failure_recovery_context(
-            base_message_history,
-            session_id=session_id,
-            vault_name=vault_name,
-        )
-        return PreparedChatExecution(
-            agent=agent,
-            message_history=message_history,
-            prompt_for_history=prompt_for_history,
-            user_prompt=user_prompt,
-            attached_image_count=attached_image_count,
-            model=model,
-            tools=list(tools),
-            thinking=thinking,
-            context_template=context_template,
-            workspace_path=workspace_path,
-            chat_mode=normalize_chat_mode(chat_mode),
-            recovery=recovery,
-            mcp_snapshot=mcp_chat.snapshot if mcp_chat is not None else None,
-            mcp_unavailable=mcp_chat.unavailable if mcp_chat is not None else (),
-            has_mcp_tools=mcp_chat.has_tools if mcp_chat is not None else False,
-            has_advanced_shell=advanced_shell_tool is not None,
-        )
+        mcp_chat = await _acquire_chat_mcp_capabilities()
+        try:
+            advanced_shell_tool = await _acquire_primary_chat_advanced_shell_tool()
+            if advanced_shell_tool is not None:
+                tool_functions.append(advanced_shell_tool)
+            capabilities = build_chat_capabilities(
+                vault_name=vault_name,
+                vault_path=vault_path,
+                session_id=session_id,
+                model_alias=model,
+                context_template=context_template,
+                now=_resolve_context_manager_now(),
+                workspace_path=workspace_path,
+                event_sink=_CHAT_STORE,
+                tools=tool_functions,
+                tool_instructions="",
+                history_processor_factory=build_context_manager_history_processor,
+            )
+            if mcp_chat is not None:
+                capabilities.extend(mcp_chat.capabilities)
+            recovery = ChatRunRecoveryCoordinator.from_tools(tool_functions)
+            capabilities.append(recovery.capability(session_id=session_id))
+            agent = await create_agent(
+                model=model_instance,
+                output_type=[str, DeferredToolRequests],
+                capabilities=capabilities,
+            )
+            for instruction in primary_chat_instruction_layers(
+                base_instructions=base_instructions,
+                tool_instructions=tool_instructions,
+                has_advanced_shell=advanced_shell_tool is not None,
+            ):
+                agent.instructions(constant_instruction(instruction))
+            if mcp_chat is not None and (
+                unavailable_note := mcp_unavailable_instruction(mcp_chat.unavailable)
+            ):
+                agent.instructions(lambda: unavailable_note)
+
+            base_message_history = (
+                message_history_override
+                if message_history_override is not None
+                else _CHAT_STORE.get_history(session_id, vault_name)
+            )
+            message_history = _with_failure_recovery_context(
+                base_message_history,
+                session_id=session_id,
+                vault_name=vault_name,
+            )
+            return PreparedChatExecution(
+                agent=agent,
+                image_memory_lease=lease,
+                message_history=message_history,
+                prompt_for_history=prompt_for_history,
+                user_prompt=user_prompt,
+                attached_image_count=attached_image_count,
+                model=model,
+                tools=list(tools),
+                thinking=thinking,
+                context_template=context_template,
+                workspace_path=workspace_path,
+                chat_mode=normalize_chat_mode(chat_mode),
+                recovery=recovery,
+                mcp_snapshot=mcp_chat.snapshot if mcp_chat is not None else None,
+                mcp_unavailable=mcp_chat.unavailable if mcp_chat is not None else (),
+                has_mcp_tools=mcp_chat.has_tools if mcp_chat is not None else False,
+                has_advanced_shell=advanced_shell_tool is not None,
+            )
+        except BaseException:
+            if mcp_chat is not None:
+                await mcp_chat.snapshot.close()
+            raise
     except BaseException:
-        if mcp_chat is not None:
-            await mcp_chat.snapshot.close()
+        lease.close()
         raise
 
 

@@ -2770,7 +2770,7 @@
     },
     {
       "path": "support/chat/chat_retry_provider.py",
-      "sha256": "eaf3c70473a30bee12062ee5854e789d40194516cfa0b5a81874ec02488d88ea",
+      "sha256": "c59b228ca372852ddbae653d033b50bf21b78fcc7c84b98acccc87312fbe07a7",
       "kind": "support"
     },
     {
@@ -3791,6 +3791,14 @@
       "path": "support/memory/image_storage_reads.py",
       "kind": "support",
       "sha256": "ea23719d83c2fae0f81a3288842815d78a9fd21567842157c14b9a84ec937d4f"
+    },
+    {
+      "path": "scenarios/integration/core/test_chat_image_memory.py",
+      "kind": "behavioral",
+      "sha256": "1ec6022d61b2181a5296e0ad1b95dfb2520f6a337cff82e8f0e16c2df0baa439",
+      "tests": [
+        "test_image_capacity_refuses_before_hydration_and_releases_waiters"
+      ]
     }
   ]
 }

@@ -84,6 +84,11 @@ settings:
     description: "Maximum seconds allowed for one delegate child-agent run. 0 disables the delegate timeout. Increase for broad delegated searches or slower models."
     category: "Delegation"
     restart_required: false
+  image_memory_budget_mb:
+    value: 768
+    description: "Shared working allowance in MiB for image-bearing model runs, including estimated request buffers. Oversized work is refused; busy work waits briefly. Leave container headroom for browsers and other application work. Changes affect new work; this is not a hard container-memory limit."
+    category: "Resilience"
+    restart_required: false
   model_stream_retries:
     value: 1
     description: "Retries after a retryable model-stream disconnection in tool-free primary chat and delegate runs. 0 disables automatic retries. Retries only run when the runtime can prove replay will not duplicate tool side effects."

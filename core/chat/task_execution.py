@@ -915,6 +915,7 @@ async def _run_prepared_chat_stream_task_inner(
     session_buffer_store = get_session_buffer_store(session_id)
     async with task_context as task:
         run_deps = chat_executor.ChatRunDeps(
+            image_memory_lease=prepared.image_memory_lease,
             context_manager_now=chat_executor._resolve_context_manager_now(),
             buffer_store=session_buffer_store,
             buffer_store_registry={"session": session_buffer_store},
