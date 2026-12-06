@@ -1,6 +1,8 @@
 """Manual compaction retains canonical messages, tool boundaries and forks."""
 
+import base64
 import json
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +21,7 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
     app.evidence.register_secret("raw-secret-sentinel")
     with compaction_provider() as server:
         await app.start()
+        from pydantic_ai import BinaryContent
         from pydantic_ai.messages import (
             ModelRequest,
             ModelResponse,
@@ -43,8 +46,13 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
         session = "chat_history_compaction_session"
         store = get_runtime_context().chat_store
         store.ensure_session(session, vault.name, owner_principal_id="local-user")
+        image = BinaryContent.from_path(
+            Path("validation/fixtures/files/test_image.jpg")
+        )
         messages = [
-            ModelRequest(parts=[UserPromptPart(content="First user decision.")]),
+            ModelRequest(
+                parts=[UserPromptPart(content=["First user decision.", image])]
+            ),
             ModelResponse(parts=[TextPart(content="First assistant answer.")]),
             ModelRequest(parts=[UserPromptPart(content="Please use the probe tool.")]),
             ModelResponse(
@@ -62,7 +70,7 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
                 parts=[
                     ToolReturnPart(
                         tool_name="probe",
-                        content="probe result raw-secret-sentinel",
+                        content=["probe result raw-secret-sentinel", image],
                         tool_call_id="probe-1",
                     )
                 ]
@@ -117,21 +125,31 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
             result
         )
         payload = author_payload(server, 0)
+        author_text = json.dumps(payload)
+        for encoded in (
+            base64.b64encode(image.data),
+            base64.urlsafe_b64encode(image.data),
+        ):
+            if encoded.decode()[:128] in author_text:
+                raise AssertionError("Compaction author received encoded image data")
+        assert "First user decision." in json.dumps(payload["older_history"])
+        assert "image/jpeg" in author_text
         assert payload["prompt_contract_version"] == "recovery-card-v5"
         assert "probe result" not in json.dumps(payload["older_history"])
         assert "probe result" in json.dumps(payload["retained_recent_history"])
         assert store.get_message_count(session, vault.name, mode="raw") == 6
         effective = store.get_stored_messages(session, vault.name)
-        assert (
-            len(effective) == 5
-            and [item.message for item in effective[1:]] == messages[2:]
-        )
+        assert len(effective) == 5 and [item.message for item in effective[1:]] == [
+            item.message
+            for item in store.get_stored_messages(session, vault.name, mode="raw")[2:]
+        ]
         assert (
             effective[0].role == "system"
             and "AssistantMD compacted chat history" in effective[0].content_text
         )
         assert effective[0].content_text.count(CHAT_HISTORY_RECOVERY_CARD_PREAMBLE) == 1
         assert store.get_history(session, vault.name)[2].parts[0].id is None
+        assert effective[3].message.parts[0].files[0].data == image.data
         detail = app.request(
             f"/api/chat/sessions/{session}", params={"vault_name": vault.name}
         )
@@ -163,6 +181,9 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
         assert (
             store.get_message_count(child, vault.name, mode="raw") == 6
             and len(store.get_tool_events(child, vault.name)) == 2
+        )
+        assert (
+            store.get_history(child, vault.name)[3].parts[0].files[0].data == image.data
         )
         checkpoint = store.get_latest_context_checkpoint(child, vault.name)
         assert checkpoint is not None and checkpoint.checkpoint_kind == "recovery_card"

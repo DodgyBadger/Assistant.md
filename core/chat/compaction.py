@@ -83,6 +83,7 @@ from core.settings import (
     get_compaction_type,
 )
 from core.utils.history_tokens import estimate_history_tokens
+from core.utils.messages import render_content_text
 from core.utils.provider_errors import provider_exception_details
 
 from .chat_store import ChatStore
@@ -1791,8 +1792,9 @@ def _render_message_text(message: ModelMessage) -> str:
             rendered.append(_render_tool_return_for_compaction(part))
         else:
             content = getattr(part, "content", None)
-            if isinstance(content, str):
-                rendered.append(content)
+            text = render_content_text(content)
+            if text:
+                rendered.append(text)
     return "\n".join(rendered).strip()
 
 
@@ -1804,7 +1806,7 @@ def _render_tool_return_for_compaction(part: ToolReturnPart) -> str:
         return f"[tool result omitted] {tool_name}: outcome={outcome}"
     if _is_empty_tool_return_content(content):
         return f"[tool result omitted] {tool_name}: empty result"
-    return f"[tool result] {tool_name}: {content}"
+    return f"[tool result] {tool_name}: {render_content_text(content)}"
 
 
 def _is_empty_tool_return_content(content: Any) -> bool:
