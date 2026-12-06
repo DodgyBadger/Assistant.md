@@ -6,6 +6,64 @@
     const { ACTIVITY_LOG_LEVELS, BUILT_IN_PROVIDER_NAMES, DEFAULT_IMPORT_JOB_STATUSES, SECRET_METADATA } = constants;
     const { escapeHtml, formatDateTime, iconButton, iconSvg, notifyConfigChanged, safeJson, setIconButtonLabel, setStatus, withRestartNotice } = helpers;
 
+    let isBackingUp = false;
+
+    function updateBackupControls() {
+        const available = !!elements.systemBackupDatabase?.options.length;
+        if (elements.systemBackupDatabase) elements.systemBackupDatabase.disabled = isBackingUp || !available;
+        if (elements.systemBackupSelected) elements.systemBackupSelected.disabled = isBackingUp || !available;
+        if (elements.systemBackupAll) elements.systemBackupAll.disabled = isBackingUp || !available;
+    }
+
+    async function loadSystemDatabases() {
+        const select = elements.systemBackupDatabase;
+        if (!select) return;
+        try {
+            const response = await fetch('api/system/databases');
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const databases = await response.json();
+            const previous = select.value;
+            select.replaceChildren();
+            databases.forEach((database) => {
+                const option = document.createElement('option');
+                option.value = database.name;
+                option.textContent = `${database.name}.db`;
+                option.title = database.description;
+                select.appendChild(option);
+            });
+            if (databases.some((database) => database.name === previous)) select.value = previous;
+        } catch (error) {
+            select.replaceChildren();
+            setStatus(elements.systemBackupFeedback, `Unable to list databases: ${error.message}`, 'error');
+        } finally {
+            updateBackupControls();
+        }
+    }
+
+    async function handleDatabaseBackup(all) {
+        if (isBackingUp || !elements.systemBackupDatabase?.value) return;
+        isBackingUp = true;
+        updateBackupControls();
+        setStatus(elements.systemBackupFeedback, 'Creating database backups…', 'info');
+        try {
+            const response = await fetch('api/system/databases/backup', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(all ? {} : { database: elements.systemBackupDatabase.value }),
+            });
+            const result = await safeJson(response);
+            if (!response.ok) throw new Error(result?.message || `HTTP ${response.status}`);
+            const details = result.backups.map((backup) => backup.error
+                ? `${backup.database}: ${backup.error}` : backup.path).join('; ');
+            setStatus(elements.systemBackupFeedback, `${result.message} ${details}`, result.success ? 'success' : 'error');
+        } catch (error) {
+            setStatus(elements.systemBackupFeedback, `Backup failed: ${error.message}`, 'error');
+        } finally {
+            isBackingUp = false;
+            updateBackupControls();
+        }
+    }
+
     async function loadVaultOptions(select) {
         if (!select) return;
 
@@ -494,6 +552,8 @@
 
 
     Object.assign(actions, {
+        loadSystemDatabases,
+        handleDatabaseBackup,
         loadVaultOptions,
         loadPurgeSessionsVaults,
         loadCleanupGoalsVaults,

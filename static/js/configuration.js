@@ -53,6 +53,10 @@
         elements.mcpConnectionsList = document.getElementById('mcp-connections-list');
         elements.mcpFeedback = document.getElementById('mcp-feedback');
 
+        elements.systemBackupDatabase = document.getElementById('system-backup-database');
+        elements.systemBackupSelected = document.getElementById('system-backup-selected');
+        elements.systemBackupAll = document.getElementById('system-backup-all');
+        elements.systemBackupFeedback = document.getElementById('system-backup-feedback');
         elements.miscFeedback = document.getElementById('misc-feedback');
         elements.refreshSystemAuthoringBtn = document.getElementById('refresh-system-authoring');
         elements.refreshSystemAuthoringFeedback = document.getElementById('refresh-system-authoring-feedback');
@@ -147,6 +151,8 @@
         elements.mcpConnectionsList?.addEventListener('click', actions.handleMcpConnectionAction);
         elements.mcpCreateForm?.addEventListener('change', actions.updateMcpCreateAuthFields);
         elements.refreshSystemAuthoringBtn?.addEventListener('click', actions.handleRefreshSystemAuthoring);
+        elements.systemBackupSelected?.addEventListener('click', () => actions.handleDatabaseBackup(false));
+        elements.systemBackupAll?.addEventListener('click', () => actions.handleDatabaseBackup(true));
         elements.purgeExpiredCacheBtn?.addEventListener('click', actions.handlePurgeExpiredCache);
         elements.cleanupVaultStateBtn?.addEventListener('click', actions.handleCleanupVaultState);
         elements.refreshSystemJobsBtn?.addEventListener('click', actions.loadSystemJobs);
@@ -190,6 +196,7 @@
             ['Google connection', () => actions.loadGoogleConnection()],
             ['MCP connections', () => actions.loadMcpConnections()],
             ['system jobs', () => actions.loadSystemJobs()],
+            ['database backups', () => actions.loadSystemDatabases()],
             ['system migrations', () => actions.loadSystemMigrations()],
             ['import vaults', () => actions.loadImportVaults()],
             ['session-purge vaults', () => actions.loadPurgeSessionsVaults()],

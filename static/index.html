@@ -804,6 +804,17 @@
                             </div>
                             <div id="system-migrations-feedback" class="text-sm text-txt-secondary"></div>
                         </div>
+                        <div class="bg-app-elevated border border-border-primary rounded-md p-4 space-y-3">
+                            <div class="text-sm font-medium text-txt-primary">Database Backups</div>
+                            <div class="text-xs text-txt-secondary">Save online snapshots in <code>system/backups</code>. Each database is backed up separately.</div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <label for="system-backup-database" class="text-sm text-txt-secondary">Database</label>
+                                <select id="system-backup-database" class="bg-app-card border border-border-primary rounded-md px-3 py-2 text-sm text-txt-primary" disabled></select>
+                                <button id="system-backup-selected" type="button" class="ui-button" disabled>Backup selected</button>
+                                <button id="system-backup-all" type="button" class="ui-button" disabled>Backup all</button>
+                            </div>
+                            <div id="system-backup-feedback" class="text-sm text-txt-secondary" role="status" aria-live="polite"></div>
+                        </div>
                         <div class="bg-app-elevated border border-border-primary rounded-md p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                             <div class="space-y-1">
                                 <div class="text-sm font-medium text-txt-primary">Refresh System Authoring Scripts</div>

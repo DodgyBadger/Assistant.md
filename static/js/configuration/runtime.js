@@ -159,6 +159,10 @@
         mcpConnectionsList: null,
         mcpFeedback: null,
 
+        systemBackupDatabase: null,
+        systemBackupSelected: null,
+        systemBackupAll: null,
+        systemBackupFeedback: null,
         miscFeedback: null,
         refreshSystemAuthoringBtn: null,
         refreshSystemAuthoringFeedback: null,

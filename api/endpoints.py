@@ -273,6 +273,7 @@ from .services import (
     upsert_configurable_provider,
 )
 from .services.chat_tasks import start_chat_task_request
+from .services.database_backups import backup_system_databases, list_system_databases
 from .services.google_connections import (
     complete_google_oauth,
     create_google_connection,
@@ -302,6 +303,11 @@ from .services.mcp import (
     update_mcp_connection,
 )
 from .services.saved_prompts import get_saved_prompts
+from .system_backup_models import (
+    SystemDatabaseBackupRequest,
+    SystemDatabaseBackupResponse,
+    SystemDatabaseInfo,
+)
 from .utils import create_error_response, serialize_exception
 
 # Create API router
@@ -1784,6 +1790,26 @@ async def delete_mcp_connection_endpoint(
         return delete_mcp_connection(connection_id)
     except Exception as e:
         return create_error_response(e)
+
+
+@router.get("/system/databases", response_model=list[SystemDatabaseInfo])
+def list_system_databases_endpoint() -> list[SystemDatabaseInfo] | JSONResponse:
+    """List registered system databases available for backup."""
+    try:
+        return list_system_databases()
+    except Exception as exc:
+        return create_error_response(exc)
+
+
+@router.post("/system/databases/backup", response_model=SystemDatabaseBackupResponse)
+def backup_system_databases_endpoint(
+    request: SystemDatabaseBackupRequest,
+) -> SystemDatabaseBackupResponse | JSONResponse:
+    """Create online database snapshots without blocking the event loop."""
+    try:
+        return backup_system_databases(request.database)
+    except Exception as exc:
+        return create_error_response(exc)
 
 
 @router.post("/system/cache/purge-expired", response_model=CachePurgeResponse)

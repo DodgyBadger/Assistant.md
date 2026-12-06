@@ -3770,6 +3770,14 @@
       "path": "support/browser/native_ownership.py",
       "kind": "support",
       "sha256": "3d10b7cbabf3fd0bf489dd6480537b3ceab971440fddf615ad95d386fbd66acd"
+    },
+    {
+      "path": "scenarios/integration/core/test_system_database_backups.py",
+      "kind": "behavioral",
+      "sha256": "aeec219c15c16af483de520d39ada7b8fd7cf4cfa3253ae7d4639b001f64ba5f",
+      "tests": [
+        "test_system_database_backups_preserve_live_wal_and_confine_paths"
+      ]
     }
   ]
 }
