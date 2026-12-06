@@ -390,10 +390,11 @@
     },
     {
       "path": "scenarios/integration/core/test_authoring_context.py",
-      "sha256": "7c0022137669a2298b2b5ac1e2a70f20a39929619a7a484d11d31085f1e9b82b",
+      "sha256": "a95ee9258cc91e80e304a5a54cf53b9fc29fa646b6bc0b007e4bc85c8798df80",
       "kind": "behavioral",
       "tests": [
-        "test_history_assembly_groups_tool_exchange"
+        "test_history_assembly_groups_tool_exchange",
+        "test_image_history_roundtrip_preserves_native_payloads_and_tool_batches"
       ]
     },
     {

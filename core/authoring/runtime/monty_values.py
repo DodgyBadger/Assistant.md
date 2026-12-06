@@ -1,17 +1,52 @@
 """Expose only registered authoring values through Monty's explicit object policy."""
 
 from collections.abc import Callable
+from dataclasses import fields
 from functools import wraps
 from inspect import isawaitable
 from typing import Any
 
 from pydantic_monty import ClassInstance
 
+from core.authoring.contracts import (
+    AssembleContextResult,
+    HistoryMessage,
+    RetrievedHistoryResult,
+    ToolExchange,
+    ToolExchangeBatch,
+)
+
+# These values preserve native history, which may contain large image payloads
+# in several fields. Monty's session-owned references round-trip the original
+# host objects; only fields a script actually reads need to cross the boundary.
+_LAZY_HISTORY_TYPES = frozenset(
+    {
+        AssembleContextResult,
+        HistoryMessage,
+        RetrievedHistoryResult,
+        ToolExchange,
+        ToolExchangeBatch,
+    }
+)
+
 
 class _AuthoringInstance(ClassInstance):
     def __init__(self, value: Any, convert: Callable[[Any], Any]) -> None:
         self._convert = convert
-        super().__init__(value, eager_attrs="all", allowed_methods="all")
+        lazy_history = type(value) in _LAZY_HISTORY_TYPES
+        public_fields = (
+            tuple(
+                field.name for field in fields(value) if not field.name.startswith("_")
+            )
+            if lazy_history
+            else None
+        )
+        super().__init__(
+            value,
+            eager_attrs=None if lazy_history else "all",
+            lazy_attrs=public_fields,
+            allowed_methods="all",
+        )
 
     def convert_value(self, name: str, value: Any) -> Any:
         return self._convert(value)

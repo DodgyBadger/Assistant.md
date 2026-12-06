@@ -106,3 +106,115 @@ for message in assembled.messages:
     ),
 }
 """
+
+
+async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batches(
+    app: Application,
+) -> None:
+    from pathlib import Path
+
+    from pydantic import TypeAdapter
+    from pydantic_ai import BinaryContent
+    from pydantic_ai.messages import (
+        ModelMessage,
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        ToolCallPart,
+        ToolReturnPart,
+        UserPromptPart,
+    )
+
+    from core.authoring.contracts import (
+        AssembleContextResult,
+        HistoryMessage,
+        ToolExchangeBatch,
+    )
+    from core.authoring.runtime import WorkflowAuthoringHost, run_authoring_monty
+    from core.chat.tool_history import analyze_tool_history
+
+    vault = app.vault("ImageHistoryAssemblyVault")
+    await app.start()
+    image = BinaryContent.from_path(Path("validation/fixtures/files/test_image.jpg"))
+    history = [
+        ModelRequest(
+            parts=[
+                UserPromptPart(
+                    content=[
+                        "Inspect the image.",
+                        image,
+                    ]
+                )
+            ]
+        ),
+        ModelResponse(
+            parts=[
+                ToolCallPart(
+                    tool_name="file_read",
+                    args={"path": f"{i}.jpg"},
+                    tool_call_id=str(i),
+                )
+                for i in range(2)
+            ]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart(
+                    tool_name="file_read",
+                    tool_call_id=str(i),
+                    content=[
+                        f"Image {i}",
+                        image,
+                    ],
+                )
+                for i in range(2)
+            ]
+        ),
+        ModelResponse(parts=[TextPart(content="Finished reviewing images.")]),
+    ]
+    host = WorkflowAuthoringHost(
+        workflow_id=f"{vault.name}/context/image-roundtrip",
+        vault_path=str(vault),
+        reference_date=datetime(2026, 12, 6),
+        chat_session_id="image-roundtrip",
+        message_history=history,
+        prefer_message_history=True,
+    )
+    from core.identity import LOCAL_USER_AUTHORITY, use_execution_authority
+
+    with use_execution_authority(LOCAL_USER_AUTHORITY):
+        result = await run_authoring_monty(
+            workflow_id=host.workflow_id,
+            host=host,
+            code=IMAGE_HISTORY_ROUNDTRIP_CODE,
+        )
+    assembled = result.value
+    assert isinstance(assembled, AssembleContextResult)
+    assert len(assembled.messages) == 3
+    user = assembled.messages[1]
+    batch = assembled.messages[2]
+    assert isinstance(user, HistoryMessage)
+    assert isinstance(batch, ToolExchangeBatch)
+    adapter = TypeAdapter(ModelMessage)
+    restored = [
+        adapter.validate_python(payload)
+        for payload in (user.message, batch.request_message, batch.response_message)
+    ]
+    assert restored == history[:3]
+    assert analyze_tool_history(restored).ok
+
+
+IMAGE_HISTORY_ROUNDTRIP_CODE = """
+retrieved = await retrieve_history(scope="session", limit="all")
+assert retrieved.item_count == 3
+assert retrieved.items[0].message["parts"][0]["content"][0] == "Inspect the image."
+assert retrieved.items[0].message["parts"][0]["part_kind"] == "user-prompt"
+batch = retrieved.items[1]
+assert len(batch.exchanges) == 2
+assert batch.exchanges[0].tool_name == "file_read"
+assert batch.exchanges[0].call_arguments["path"] == "0.jpg"
+await assemble_context(
+    history=[retrieved.items[0], batch],
+    instructions="Preserve the selected image history.",
+)
+"""
