@@ -125,13 +125,19 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
             result
         )
         payload = author_payload(server, 0)
-        author_text = json.dumps(payload)
+        author_text = "\n".join(
+            item["content"]
+            for group in ("older_history", "retained_recent_history")
+            for item in payload[group]
+        )
         for encoded in (
             base64.b64encode(image.data),
             base64.urlsafe_b64encode(image.data),
         ):
             if encoded.decode()[:128] in author_text:
                 raise AssertionError("Compaction author received encoded image data")
+        if repr(image.data)[2:130] in author_text:
+            raise AssertionError("Compaction author received represented image bytes")
         assert "First user decision." in json.dumps(payload["older_history"])
         assert "image/jpeg" in author_text
         assert payload["prompt_contract_version"] == "recovery-card-v5"
