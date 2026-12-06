@@ -730,7 +730,9 @@ class UnifiedLogger:
         if not _logfire_instrumented:
             # Basic instrumentation that doesn't require app instance
             logfire.instrument_pydantic()
-            logfire.instrument_pydantic_ai()
+            # Keep media metadata in traces without retaining another base64
+            # copy of historical attachments for every model request.
+            logfire.instrument_pydantic_ai(include_binary_content=False)
             # SQLAlchemy instrumentation - commented out to reduce trace noise since
             # APScheduler logging already captures most SQLAlchemy activity.
             # Uncomment for detailed database query debugging when needed.

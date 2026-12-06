@@ -107,8 +107,9 @@ def project_message(msg: ModelMessage) -> MessageProjection:
         for part in parts:
             if isinstance(part, UserPromptPart | TextPart):
                 part_content = getattr(part, "content", None)
-                if isinstance(part_content, str):
-                    rendered_parts.append(part_content)
+                rendered_content = render_content_text(part_content)
+                if rendered_content:
+                    rendered_parts.append(rendered_content)
                     source_kinds.add("user" if role == "user" else "assistant")
             elif isinstance(part, SystemPromptPart):
                 has_system_part = True
@@ -125,7 +126,7 @@ def project_message(msg: ModelMessage) -> MessageProjection:
                 if tool_name not in tool_names:
                     tool_names.append(str(tool_name))
                 part_content = getattr(part, "content", None)
-                rendered_content = _render_tool_return_content(part_content)
+                rendered_content = render_content_text(part_content)
                 if rendered_content:
                     rendered_parts.append(f"[{tool_name}] {rendered_content}")
                 source_kinds.add(
@@ -185,7 +186,8 @@ def _source_kind(source_kinds: set[MessageSourceKind]) -> MessageSourceKind:
     return "mixed"
 
 
-def _render_tool_return_content(content: Any) -> str:
+def render_content_text(content: Any) -> str:
+    """Render message content without copying native or serialized binary data."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -207,6 +209,7 @@ def _jsonable_without_binary_payloads(value: Any) -> Any:
         return {
             str(key): _jsonable_without_binary_payloads(item)
             for key, item in value.items()
+            if key != "data" or value.get("kind") != "binary"
         }
     if isinstance(value, Sequence) and not isinstance(value, str | bytes | bytearray):
         return [_jsonable_without_binary_payloads(item) for item in value]

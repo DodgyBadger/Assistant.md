@@ -111,6 +111,7 @@ for message in assembled.messages:
 async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batches(
     app: Application,
 ) -> None:
+    import base64
     from pathlib import Path
 
     from pydantic import TypeAdapter
@@ -172,6 +173,12 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
         ),
         ModelResponse(parts=[TextPart(content="Finished reviewing images.")]),
     ]
+    from core.runtime.state import get_runtime_context
+
+    store = get_runtime_context().chat_store
+    store.ensure_session("image-roundtrip", vault.name, owner_principal_id="local-user")
+    store.add_messages("image-roundtrip", vault.name, history)
+    history = store.get_history("image-roundtrip", vault.name)
     host = WorkflowAuthoringHost(
         workflow_id=f"{vault.name}/context/image-roundtrip",
         vault_path=str(vault),
@@ -202,6 +209,13 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
     ]
     assert restored == history[:3]
     assert analyze_tool_history(restored).ok
+    projected = "\n".join(item.text for item in assembled.messages)
+    for encoded in (base64.b64encode(image.data), base64.urlsafe_b64encode(image.data)):
+        if encoded.decode() in projected:
+            raise AssertionError("Authoring text contains encoded image data")
+    assert "Inspect the image." in user.text
+    assert "Image 0" in batch.text
+    assert "image/jpeg" in batch.text
 
 
 IMAGE_HISTORY_ROUNDTRIP_CODE = """

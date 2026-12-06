@@ -106,3 +106,27 @@ def image_provider(app, *, read_paths=None):
         thread.join(5)
         assert not thread.is_alive()
         app.evidence.save_json("delegate-image-provider-requests.json", server.calls)
+
+
+@contextmanager
+def image_telemetry():
+    """Observe real model spans through a local exporter; no remote telemetry."""
+    import logfire
+    from logfire.testing import TestExporter
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+    from core.logger import refresh_logfire_configuration
+
+    exporter = TestExporter()
+    logfire.configure(
+        send_to_logfire=False,
+        console=False,
+        metrics=False,
+        scrubbing=False,
+        additional_span_processors=[SimpleSpanProcessor(exporter)],
+    )
+    try:
+        yield exporter
+    finally:
+        logfire.force_flush()
+        refresh_logfire_configuration(force=True)
