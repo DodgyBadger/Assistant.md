@@ -210,20 +210,21 @@ def persist_chat_session_mode(
 
 def _accepted_user_request(prepared: PreparedChatExecution) -> ModelRequest:
     """Build the accepted user turn persisted before model execution."""
-    return ModelRequest(parts=[UserPromptPart(content=prepared.prompt_for_history)])
+    images = _prompt_images(prepared.user_prompt)
+    content: str | list[UserContent] = (
+        [prepared.prompt_for_history, *images]
+        if images
+        else prepared.prompt_for_history
+    )
+    return ModelRequest(parts=[UserPromptPart(content=content)])
 
 
-def _user_prompt_text(message: ModelMessage) -> str | None:
-    """Return the first user prompt text from a persisted request message."""
-    if not isinstance(message, ModelRequest):
-        return None
-    text_parts: list[str] = []
-    for part in getattr(message, "parts", ()) or ():
-        if isinstance(part, UserPromptPart) and isinstance(part.content, str):
-            text_parts.append(part.content)
-    if not text_parts:
-        return None
-    return "\n\n".join(text_parts).strip()
+def _prompt_images(prompt: PromptInput) -> list[BinaryContent]:
+    if prompt is None or isinstance(prompt, str):
+        return []
+    return [
+        item for item in prompt if isinstance(item, BinaryContent) and item.is_image
+    ]
 
 
 def _retry_metadata_from_marker(marker: dict[str, Any]) -> dict[str, Any]:
@@ -916,13 +917,15 @@ def _validate_image_capability(
     model_alias: str,
     image_paths: list[str] | None,
     image_uploads: list[UploadedImageAttachment] | None,
+    *,
+    retained_image_count: int = 0,
 ) -> None:
     """Fail fast if image attachments are requested for a non-vision model."""
     has_uploads = bool(image_uploads)
-    if not image_paths and not has_uploads:
+    if not image_paths and not has_uploads and not retained_image_count:
         return
     has_paths = any((path or "").strip() for path in (image_paths or []))
-    if not has_paths and not has_uploads:
+    if not has_paths and not has_uploads and not retained_image_count:
         return
     if model_supports_capability(model_alias, "vision"):
         return
@@ -932,6 +935,7 @@ def _validate_image_capability(
         image_paths=image_paths,
         image_uploads=image_uploads,
     )
+    details["retained_image_count"] = retained_image_count
     logger.warning("Chat capability mismatch", data=details)
     raise ChatCapabilityError(
         (

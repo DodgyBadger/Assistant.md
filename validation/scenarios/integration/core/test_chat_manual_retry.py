@@ -1,10 +1,12 @@
 """Retry a genuinely interrupted provider stream without duplicating history."""
 
 import json
+from pathlib import Path
 
 import pytest
 
 from validation.support.application import Application
+from validation.support.authoring.delegate_image_delivery import image_payloads
 from validation.support.chat.chat_retry_provider import retry_provider
 from validation.support.chat.chat_tasks import chat_turn
 from validation.support.chat.session_ops_chat import configure_provider
@@ -18,6 +20,21 @@ async def test_manual_retry_interrupted_chat(app: Application) -> None:
         server.mode = "disconnect"
         await app.start()
         configure_provider(app, server)
+        image = Path("validation/fixtures/files/test_image.jpg").read_bytes()
+        image_path = vault / "retry-original.jpg"
+        image_path.write_bytes(image)
+        assert (
+            app.request(
+                "/api/system/models/session-ops-model",
+                "PUT",
+                {
+                    "provider": "session-ops-provider",
+                    "model_string": "session-ops-model",
+                    "capabilities": ["text", "vision"],
+                },
+            ).status_code
+            == 200
+        )
         assert (
             app.request(
                 "/api/system/settings/general/model_stream_retries",
@@ -35,6 +52,7 @@ async def test_manual_retry_interrupted_chat(app: Application) -> None:
                 "prompt": prompt,
                 "session_id": session,
                 "model": "session-ops-model",
+                "image_paths": ["retry-original.jpg"],
             },
         )
         assert failed["terminal_event"]["event"] == "error"
@@ -45,6 +63,7 @@ async def test_manual_retry_interrupted_chat(app: Application) -> None:
         failure = detail.json()["latest_failure"]
         assert failure["failure_kind"] == "transient_network"
         assert failure["retryable"] is True
+        image_path.unlink()
         server.mode = "success"
         before = len(server.requests)
         retry = await app.request_async(
@@ -63,6 +82,7 @@ async def test_manual_retry_interrupted_chat(app: Application) -> None:
         )
         assert len(server.requests) == before + 1
         messages = server.requests[-1]["messages"]
+        assert list(image_payloads(messages)) == [image]
         assert (
             sum(
                 row.get("role") == "user" and prompt in json.dumps(row.get("content"))

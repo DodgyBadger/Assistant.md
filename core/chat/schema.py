@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from core.chat.image_storage import ensure_image_schema
 from core.database import connect_sqlite_from_system_db
 from core.database_migrations import SQLiteMigration, apply_sqlite_migrations
 from core.identity import LOCAL_USER_PRINCIPAL_ID
@@ -62,6 +63,11 @@ CHAT_SESSION_MIGRATIONS = (
         version=10,
         name="add_session_discovery_fts",
         apply=lambda conn: _migrate_session_discovery_fts(conn),
+    ),
+    SQLiteMigration(
+        version=11,
+        name="add_owned_image_storage",
+        apply=ensure_image_schema,
     ),
 )
 
@@ -199,6 +205,7 @@ def ensure_chat_sessions_schema(
             ON chat_sessions(session_id)
             """)
         _migrate_compaction_checkpoints(conn)
+        ensure_image_schema(conn)
         _migrate_session_discovery_fts(conn)
         _migrate_session_owners(conn)
         conn.commit()

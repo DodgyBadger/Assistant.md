@@ -23,6 +23,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
+from core.chat.image_storage import ImageOwner, decode_messages, encode_messages
 from core.database import connect_sqlite_from_system_db
 from core.identity import LOCAL_USER_PRINCIPAL_ID
 from core.logger import UnifiedLogger
@@ -43,7 +44,6 @@ logger = UnifiedLogger(tag="chat-deferred-reviews")
 
 _DEFERRED_TOOL_REQUESTS_ADAPTER = TypeAdapter(DeferredToolRequests)
 _DEFERRED_TOOL_RESULTS_ADAPTER = TypeAdapter(DeferredToolResults)
-_MODEL_MESSAGE_LIST_ADAPTER = TypeAdapter(list[ModelMessage])
 
 
 class DeferredReviewError(ValueError):
@@ -97,9 +97,6 @@ def create_deferred_review(
     """Persist one pending deferred review request and return it."""
     artifact_ref = f"deferred-review-{uuid.uuid4().hex}"
     requests_json = _DEFERRED_TOOL_REQUESTS_ADAPTER.dump_json(requests).decode("utf-8")
-    resume_messages_json = _MODEL_MESSAGE_LIST_ADAPTER.dump_json(
-        resume_messages
-    ).decode("utf-8")
     resume_config_json = json.dumps(resume_config, ensure_ascii=False, sort_keys=True)
     review_context_json = json.dumps(
         review_context or {}, ensure_ascii=False, sort_keys=True
@@ -120,6 +117,11 @@ def create_deferred_review(
             DO UPDATE SET last_activity_at = CURRENT_TIMESTAMP
             """,
             (session_id, vault_name, LOCAL_USER_PRINCIPAL_ID),
+        )
+        resume_messages_json = encode_messages(
+            conn,
+            ImageOwner(vault_name, session_id, "review", artifact_ref),
+            resume_messages,
         )
         conn.execute(
             """
@@ -157,13 +159,13 @@ def create_deferred_review(
             """,
             (artifact_ref,),
         ).fetchone()
+        review = _review_from_row(row, connection=conn)
         if owns_connection:
             conn.commit()
     finally:
         if owns_connection:
             conn.close()
 
-    review = _review_from_row(row)
     if log_created:
         log_deferred_review_created(review)
     return review
@@ -841,13 +843,14 @@ def _update_deferred_review_state(
             """,
             (artifact_ref, session_id, vault_name),
         ).fetchone()
+        review = _review_from_row(row, connection=conn)
         if connection is None:
             conn.commit()
     finally:
         conn.row_factory = previous_row_factory
         if connection is None:
             conn.close()
-    return _review_from_row(row)
+    return review
 
 
 def summarize_deferred_review(review: StoredDeferredReview) -> dict[str, Any]:
@@ -870,11 +873,26 @@ def summarize_deferred_review(review: StoredDeferredReview) -> dict[str, Any]:
     }
 
 
-def _review_from_row(row: dict[str, Any]) -> StoredDeferredReview:
+def _review_from_row(
+    row: dict[str, Any], *, connection: sqlite3.Connection | None = None
+) -> StoredDeferredReview:
+    if connection is None:
+        conn = connect_sqlite_from_system_db(DB_NAME)
+        try:
+            return _review_from_row(row, connection=conn)
+        finally:
+            conn.close()
     try:
         requests = _DEFERRED_TOOL_REQUESTS_ADAPTER.validate_json(row["requests_json"])
-        resume_messages = _MODEL_MESSAGE_LIST_ADAPTER.validate_json(
-            row["resume_messages_json"]
+        resume_messages = decode_messages(
+            connection,
+            ImageOwner(
+                str(row["vault_name"]),
+                str(row["session_id"]),
+                "review",
+                str(row["artifact_ref"]),
+            ),
+            row["resume_messages_json"],
         )
         resume_config = _loads_resume_config(row.get("resume_config_json"))
         review_context = _loads_resume_config(row.get("review_context_json"))

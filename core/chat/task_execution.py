@@ -24,7 +24,13 @@ from pydantic_ai import (
     ThinkingPartDelta,
 )
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolReturnPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from core.authoring.context_manager import ContextTemplateExecutionError
@@ -71,6 +77,7 @@ from core.tools.failures import (
     classify_exception,
     classify_tool_result_state,
 )
+from core.utils.messages import extract_user_prompt_text
 from core.utils.tokens import estimate_token_count
 from core.vault_state.rollback import rollback_task_file_mutations
 
@@ -327,7 +334,7 @@ async def start_chat_turn_retry_task(
         raise ValueError(
             "The accepted user message for the unfinished turn was not found."
         )
-    prompt = chat_executor._user_prompt_text(accepted_message.message)
+    prompt = extract_user_prompt_text(accepted_message.message)
     if not prompt:
         raise ValueError(
             "The accepted user message for the unfinished turn is not retryable."
@@ -373,6 +380,22 @@ async def start_chat_turn_retry_task(
         chat_mode=chat_mode,
         message_history_override=message_history,
     )
+    retained_images = [
+        image
+        for part in accepted_message.message.parts
+        if isinstance(part, UserPromptPart)
+        for image in chat_executor._prompt_images(part.content)
+    ]
+    try:
+        chat_executor._validate_image_capability(
+            prepared.model, None, None, retained_image_count=len(retained_images)
+        )
+    except BaseException:
+        await prepared.close()
+        raise
+    if retained_images:
+        prepared.user_prompt = [prompt, *retained_images]
+        prepared.attached_image_count = len(retained_images)
     started = await start_prepared_chat_stream_task(
         prepared=prepared,
         vault_name=vault_name,

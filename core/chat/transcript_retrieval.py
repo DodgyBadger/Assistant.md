@@ -14,7 +14,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Any
 
-from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -33,6 +32,7 @@ from core.utils.messages import (
 from core.utils.tokens import estimate_token_count
 
 from .chat_store import ChatStore, StoredChatMessage
+from .image_storage import metadata_message
 from .schema import DB_NAME, rebuild_chat_message_fts
 from .session_access import ChatSessionAccessService
 
@@ -51,7 +51,6 @@ MIN_WINDOW_TOKENS = 512
 MAX_WINDOW_TOKENS = 8_000
 _WINDOW_CURSOR_VERSION = 1
 _WINDOW_CURSOR_KEY = secrets.token_bytes(32)
-_MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
 
 
 @dataclass(frozen=True)
@@ -490,7 +489,7 @@ def _bounded_excerpt(value: str, max_chars: int) -> str:
 def _search_projection(message_json: str) -> tuple[MessageProjection | None, bool]:
     """Project searchable content while withholding prior retrieval envelopes."""
     try:
-        message = _MODEL_MESSAGE_ADAPTER.validate_json(message_json)
+        message = metadata_message(message_json)
     except (TypeError, ValueError):
         return None, False
     safe_message, removed_retrieval = _retrieval_safe_message(message)

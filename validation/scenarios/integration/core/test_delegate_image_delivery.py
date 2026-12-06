@@ -86,6 +86,17 @@ async def test_delegate_delivers_embedded_image_to_child_provider(
             )
             assert direct["task"]["status"] == "completed"
             assert list(image_payloads(server.calls[-1]["messages"])) == [image]
+            reloaded = await chat_turn(
+                app,
+                {
+                    "vault_name": vault.name,
+                    "session_id": "image-telemetry-primary",
+                    "prompt": "Continue reviewing the retained image.",
+                    "model": "code-tool-model",
+                },
+            )
+            assert reloaded["task"]["status"] == "completed"
+            assert list(image_payloads(server.calls[-1]["messages"])) == [image]
             import logfire
 
             assert logfire.force_flush()

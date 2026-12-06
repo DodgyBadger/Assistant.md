@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -21,8 +20,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_core import to_jsonable_python
-
-_MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
 
 MessageSourceKind = Literal[
     "user",
@@ -173,9 +170,25 @@ def extract_role_and_text(msg: ModelMessage) -> tuple[str, str]:
     return projection.role, projection.content_text
 
 
+def extract_user_prompt_text(message: ModelMessage) -> str | None:
+    """Return human text from plain or multipart user prompts, excluding media data."""
+    if not isinstance(message, ModelRequest):
+        return None
+    text = [
+        item
+        for part in message.parts
+        if isinstance(part, UserPromptPart)
+        for item in ([part.content] if isinstance(part.content, str) else part.content)
+        if isinstance(item, str)
+    ]
+    return "\n\n".join(text).strip() if text else None
+
+
 def project_message_json(message_json: str) -> MessageProjection:
     """Project one serialized canonical message without changing its payload."""
-    return project_message(_MODEL_MESSAGE_ADAPTER.validate_json(message_json))
+    from core.chat.image_storage import metadata_message
+
+    return project_message(metadata_message(message_json))
 
 
 def _source_kind(source_kinds: set[MessageSourceKind]) -> MessageSourceKind:

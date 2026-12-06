@@ -22,6 +22,16 @@ from pydantic_ai.messages import (
 )
 from pydantic_core import to_jsonable_python
 
+from core.chat.image_storage import (
+    ImageOwner,
+    ImageStorageError,
+    copy_owner,
+    decode_message,
+    decode_messages,
+    encode_message,
+    encode_messages,
+    metadata_message,
+)
 from core.chat.tool_history import (
     ToolHistoryInvocation,
     ToolHistoryProtocolState,
@@ -40,9 +50,6 @@ from .schema import DB_NAME, ensure_chat_sessions_schema
 logger = UnifiedLogger(tag="chat-store")
 
 _MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
-_MODEL_MESSAGE_LIST_ADAPTER: TypeAdapter[list[ModelMessage]] = TypeAdapter(
-    list[ModelMessage]
-)
 HistoryMode = Literal["effective", "raw"]
 ContextCheckpointKind = Literal["recovery_card", "session_map"]
 
@@ -681,7 +688,13 @@ class ChatStore:
                     type(message).__name__,
                     role,
                     content_text,
-                    _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8"),
+                    encode_message(
+                        connection,
+                        ImageOwner(
+                            vault_name, session_id, "message", str(next_index + offset)
+                        ),
+                        message,
+                    ),
                 ),
             )
         self._touch_session(
@@ -776,7 +789,13 @@ class ChatStore:
                         type(message).__name__,
                         role,
                         content_text,
-                        _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8"),
+                        encode_message(
+                            conn,
+                            ImageOwner(
+                                vault_name, session_id, "message", str(sequence_index)
+                            ),
+                            message,
+                        ),
                     ),
                 )
             self._touch_session(
@@ -919,6 +938,21 @@ class ChatStore:
             copied_tool_call_ids: set[str] = set()
             copied_tool_event_count = 0
             for message in messages:
+                copy_owner(
+                    conn,
+                    ImageOwner(
+                        vault_name,
+                        source_session_id,
+                        "message",
+                        str(message.sequence_index),
+                    ),
+                    ImageOwner(
+                        vault_name,
+                        new_session_id,
+                        "message",
+                        str(message.sequence_index),
+                    ),
+                )
                 conn.execute(
                     """
                     INSERT INTO chat_messages (
@@ -1016,6 +1050,18 @@ class ChatStore:
                 child_checkpoint_id = uuid.uuid4().hex
                 copied_checkpoint_ids[checkpoint.checkpoint_id] = child_checkpoint_id
                 checkpoint_metadata = _checkpoint_metadata(checkpoint)
+                copy_owner(
+                    conn,
+                    ImageOwner(
+                        vault_name,
+                        source_session_id,
+                        "checkpoint",
+                        checkpoint.checkpoint_id,
+                    ),
+                    ImageOwner(
+                        vault_name, new_session_id, "checkpoint", child_checkpoint_id
+                    ),
+                )
                 checkpoint_metadata["fork_origin"] = {
                     "source_session_id": source_session_id,
                     "source_checkpoint_id": checkpoint.checkpoint_id,
@@ -2117,9 +2163,15 @@ class ChatStore:
                     checkpoint_kind,
                     message_count_before,
                     last_message_sequence_index,
-                    _MODEL_MESSAGE_ADAPTER.dump_json(summary_message).decode("utf-8"),
-                    _MODEL_MESSAGE_LIST_ADAPTER.dump_json(replacement_history).decode(
-                        "utf-8"
+                    encode_message(
+                        conn,
+                        ImageOwner(vault_name, session_id, "checkpoint", checkpoint_id),
+                        summary_message,
+                    ),
+                    encode_messages(
+                        conn,
+                        ImageOwner(vault_name, session_id, "checkpoint", checkpoint_id),
+                        replacement_history,
                     ),
                     (
                         None
@@ -2272,6 +2324,7 @@ class ChatStore:
             ).fetchall()
         return self._stored_messages_from_rows(
             rows,
+            conn=conn,
             session_id=session_id,
             vault_name=vault_name,
         )
@@ -2285,10 +2338,14 @@ class ChatStore:
         vault_name: str,
     ) -> list[StoredChatMessage]:
         try:
-            messages = _MODEL_MESSAGE_LIST_ADAPTER.validate_json(
-                checkpoint.replacement_history_json
+            messages = decode_messages(
+                conn,
+                ImageOwner(
+                    vault_name, session_id, "checkpoint", checkpoint.checkpoint_id
+                ),
+                checkpoint.replacement_history_json,
             )
-        except ValidationError as exc:
+        except (ValidationError, ImageStorageError) as exc:
             error = ChatHistoryCorruptionError(
                 session_id=session_id,
                 vault_name=vault_name,
@@ -2400,9 +2457,9 @@ class ChatStore:
             FROM chat_messages
             WHERE session_id = ? AND vault_name = ?
               AND sequence_index <= ?
-              AND message_json IN (
+              AND (message_json IN (
                   SELECT value FROM json_each(?)
-              )
+              ) OR json_type(message_json, '$._assistantmd_images') = 'object')
             ORDER BY sequence_index ASC
             """,
             (
@@ -2414,6 +2471,13 @@ class ChatStore:
         ).fetchall()
         candidates_by_json: dict[str, list[int]] = {}
         for sequence_index, message_json in raw:
+            if '"_assistantmd_images"' in message_json:
+                native = decode_message(
+                    conn,
+                    ImageOwner(vault_name, session_id, "message", str(sequence_index)),
+                    str(message_json),
+                )
+                message_json = _MODEL_MESSAGE_ADAPTER.dump_json(native).decode("utf-8")
             candidates_by_json.setdefault(str(message_json), []).append(
                 int(sequence_index)
             )
@@ -2492,10 +2556,12 @@ class ChatStore:
         self,
         rows: Sequence[Sequence[Any]],
         *,
+        conn: sqlite3.Connection,
         session_id: str,
         vault_name: str,
     ) -> list[StoredChatMessage]:
         messages: list[StoredChatMessage] = []
+        image_cache: dict[str, bytes] = {}
         for row in rows:
             (
                 sequence_index,
@@ -2507,8 +2573,13 @@ class ChatStore:
                 message_json,
             ) = row
             try:
-                message = _MODEL_MESSAGE_ADAPTER.validate_json(message_json)
-            except ValidationError as exc:
+                message = decode_message(
+                    conn,
+                    ImageOwner(vault_name, session_id, "message", str(sequence_index)),
+                    str(message_json),
+                    image_cache=image_cache,
+                )
+            except (ValidationError, ImageStorageError) as exc:
                 error = ChatHistoryCorruptionError(
                     session_id=session_id,
                     vault_name=vault_name,
@@ -2929,7 +3000,7 @@ def _strip_response_part_provider_item_id(part: Any) -> Any:
 
 def _tool_call_ids_from_json(message_json: str) -> set[str]:
     try:
-        message = _MODEL_MESSAGE_ADAPTER.validate_json(message_json)
+        message = metadata_message(message_json)
     except Exception:
         return set()
     return _tool_call_ids_from_message(message)

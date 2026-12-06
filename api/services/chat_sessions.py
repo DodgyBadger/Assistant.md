@@ -15,6 +15,7 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
+    UserPromptPart,
 )
 
 from core.chat import export_chat_transcript, remove_chat_transcript_exports
@@ -50,6 +51,7 @@ from core.settings.store import (
     get_enabled_tools_config,
 )
 from core.tools.failures import classify_tool_result_state
+from core.utils.messages import extract_user_prompt_text
 from core.utils.tokens import estimate_token_count
 from core.vault_state.pathing import (
     resolve_configured_vault_root,
@@ -1311,6 +1313,11 @@ def _chat_session_message_info(
 def _chat_message_display_content(message: StoredChatMessage) -> str:
     """Return chat content for UI rendering without changing stored search text."""
     if not isinstance(message.message, ModelResponse):
+        if any(
+            isinstance(part, UserPromptPart) and not isinstance(part.content, str)
+            for part in message.message.parts
+        ):
+            return extract_user_prompt_text(message.message) or ""
         return str(message.content_text)
 
     text_parts: list[str] = []

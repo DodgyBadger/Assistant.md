@@ -452,7 +452,7 @@ def _normalize_stored_message(
         message_type=message.message_type,
         sequence_index=message.sequence_index,
         direction=message.direction,
-        message=_load_json_value(message.message_json) or {},
+        message=_dump_message_payload(message.message) or {},
         metadata={
             "role": message.role,
             "run_id": run_id,
