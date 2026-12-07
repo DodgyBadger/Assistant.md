@@ -6,6 +6,8 @@ from pathlib import Path
 
 from core.ingestion.models import RawDocument, SourceKind
 from core.ingestion.registry import importer_registry
+from core.settings import get_chunking_max_image_bytes_per_image
+from core.utils.image_validation import read_image_file
 
 _EXT_TO_MIME = {
     ".png": "image/png",
@@ -27,7 +29,9 @@ def load_image_from_path(path: Path) -> RawDocument:
         source_uri=str(path),
         kind=SourceKind.FILE,
         mime=mime,
-        payload=path.read_bytes(),
+        payload=read_image_file(
+            path, maximum_bytes=get_chunking_max_image_bytes_per_image()
+        ),
         suggested_title=path.stem,
         meta={"filename": path.name},
     )

@@ -317,6 +317,24 @@ async def test_invalid_image_import_preserves_source_and_never_calls_ocr(
         assert (vault / "broken.jpg").read_bytes() == damaged
         activity = terminal_activity(app, job_id, "ingestion_job_failed")
         assert activity["error_type"] == "InvalidImageError"
+        assert (
+            app.request(
+                "/api/system/settings/general/chunking_max_image_mb_per_image",
+                "PUT",
+                {"value": "1"},
+            ).status_code
+            == 200
+        )
+        large = vault / "oversized.jpg"
+        with large.open("wb") as source:
+            source.truncate(2 * 1024 * 1024)
+        large_id, refused = await run_import(app, vault, source="oversized.jpg")
+        assert refused.status == "failed" and refused.outputs == []
+        assert not server.calls and large.stat().st_size == 2 * 1024 * 1024
+        assert (
+            terminal_activity(app, large_id, "ingestion_job_failed")["error_type"]
+            == "ImageFileTooLargeError"
+        )
         _, good = await run_import(app, vault, source="valid.jpg")
         assert good.status == "completed"
         assert (vault / "valid.jpg").read_bytes() == image

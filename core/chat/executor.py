@@ -71,7 +71,11 @@ from core.settings import (
     get_default_model_thinking,
 )
 from core.tools.failures import classify_exception
-from core.utils.image_validation import validate_image_bytes
+from core.utils.image_validation import (
+    ImageFileTooLargeError,
+    read_image_content,
+    validate_image_bytes,
+)
 from core.utils.provider_errors import provider_exception_details
 
 logger = UnifiedLogger(tag="chat-executor")
@@ -892,7 +896,11 @@ def _resolve_image_prompt(
             continue
         seen_paths.add(resolved_key)
 
-        file_content = BinaryContent.from_path(resolved_path)
+        try:
+            file_content = read_image_content(resolved_path)
+        except ImageFileTooLargeError as exc:
+            _check_image_size(candidate, exc.size_bytes)
+            raise
         if not file_content.is_image:
             raise ValueError(
                 f"File is not an image and cannot be attached: {candidate}"

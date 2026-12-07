@@ -12,7 +12,12 @@ from pydantic_ai import BinaryContent
 
 from core.chunking.policy import ChunkingPolicy
 from core.utils.hash import hash_bytes
-from core.utils.image_validation import InvalidImageError, validate_image_bytes
+from core.utils.image_validation import (
+    ImageFileTooLargeError,
+    InvalidImageError,
+    read_image_content,
+    validate_image_bytes,
+)
 
 
 def format_image_ref_marker(path: str) -> str:
@@ -79,7 +84,20 @@ def evaluate_image_attachment(
             image_hash=None,
         )
 
-    image_blob = BinaryContent.from_path(image_path)
+    try:
+        image_blob = read_image_content(
+            image_path, maximum_bytes=policy.max_image_bytes_per_image
+        )
+    except ImageFileTooLargeError as exc:
+        return ImageAttachmentDecision(
+            marker=format_image_skipped_marker("too large", image_name),
+            image_blob=None,
+            warnings=[str(exc)],
+            attached=False,
+            size_bytes=0,
+            image_key=image_key,
+            image_hash=None,
+        )
     if not image_blob.is_image:
         return ImageAttachmentDecision(
             marker=format_image_non_image_marker(image_path.as_posix()),
@@ -104,22 +122,6 @@ def evaluate_image_attachment(
         )
 
     blob_size = len(image_blob.data)
-    if (
-        policy.max_image_bytes_per_image > 0
-        and blob_size > policy.max_image_bytes_per_image
-    ):
-        return ImageAttachmentDecision(
-            marker=format_image_skipped_marker("too large", image_name),
-            image_blob=None,
-            warnings=[
-                f"Skipped image '{image_path.as_posix()}' ({blob_size} bytes) "
-                "because it exceeds per-image size limit."
-            ],
-            attached=False,
-            size_bytes=0,
-            image_key=image_key,
-            image_hash=image_hash,
-        )
     if (
         policy.max_images_per_prompt > 0
         and attached_count >= policy.max_images_per_prompt
@@ -198,7 +200,7 @@ def build_image_tool_payload(
     relative_path = image_path.resolve().relative_to(Path(vault_path).resolve())
     relative_display = relative_path.as_posix()
     if image_blob is None:
-        image_blob = BinaryContent.from_path(image_path)
+        image_blob = read_image_content(image_path)
     validate_image_bytes(image_blob.data, source=relative_display)
     note = f"Attached image from '{relative_display}'. Use this image to answer the user's request."
     metadata = {

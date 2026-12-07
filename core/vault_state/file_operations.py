@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic_ai.messages import BinaryContent
 
 from core.chunking import (
     build_input_files_prompt,
@@ -25,14 +24,17 @@ from core.chunking import (
 from core.constants import SUPPORTED_READ_FILE_TYPES, VIRTUAL_MOUNTS
 from core.settings import (
     get_auto_cache_max_tokens,
-    get_chunking_max_image_bytes_per_image,
     get_chunking_max_image_mb_per_image,
     get_file_list_max_results,
     get_file_search_timeout_seconds,
 )
 from core.utils.hash import hash_file_bytes, hash_file_content
 from core.utils.image_inputs import build_image_tool_payload
-from core.utils.image_validation import InvalidImageError
+from core.utils.image_validation import (
+    ImageFileTooLargeError,
+    InvalidImageError,
+    read_image_content,
+)
 from core.vault_state.activity import recorded_vault_activity
 from core.vault_state.file_mutations import (
     DirectoryMoveResult,
@@ -1511,11 +1513,10 @@ def _read_existing_vault_file_operation(
         and line_count <= 0
         and SUPPORTED_READ_FILE_TYPES.get(extension) == "image"
     ):
-        binary_content = BinaryContent.from_path(target.full_path)
-        image_size_bytes = len(binary_content.data)
-        if get_chunking_max_image_bytes_per_image() > 0 and (
-            image_size_bytes > get_chunking_max_image_bytes_per_image()
-        ):
+        try:
+            binary_content = read_image_content(target.full_path)
+        except ImageFileTooLargeError as exc:
+            image_size_bytes = exc.size_bytes
             return _operation_result(
                 (
                     f"Cannot attach image '{target.path}' ({image_size_bytes} bytes) - exceeds "

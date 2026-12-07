@@ -1688,7 +1688,7 @@
     },
     {
       "path": "scenarios/integration/core/test_mistral_ocr_contract.py",
-      "sha256": "2ff216f55a45cb87b356e5de2bb870e0c3374915fa10da66f75686c3bdbef1ac",
+      "sha256": "6467aa45c168a2e03dd8fd3a957faaca1d2fe40f30c957d4987121a8383e8eb1",
       "kind": "behavioral",
       "tests": [
         "test_ocr_enrichment_and_direct_document_transport",
