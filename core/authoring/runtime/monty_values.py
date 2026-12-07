@@ -15,6 +15,7 @@ from core.authoring.contracts import (
     ToolExchange,
     ToolExchangeBatch,
 )
+from core.chat.history_service import json_message_payload
 
 # These values preserve native history, which may contain large image payloads
 # in several fields. Monty's session-owned references round-trip the original
@@ -33,6 +34,11 @@ _LAZY_HISTORY_TYPES = frozenset(
 class _AuthoringInstance(ClassInstance):
     def __init__(self, value: Any, convert: Callable[[Any], Any]) -> None:
         self._convert = convert
+        self._has_message_payloads = type(value) in {
+            HistoryMessage,
+            ToolExchange,
+            ToolExchangeBatch,
+        }
         lazy_history = type(value) in _LAZY_HISTORY_TYPES
         public_fields = (
             tuple(
@@ -49,6 +55,12 @@ class _AuthoringInstance(ClassInstance):
         )
 
     def convert_value(self, name: str, value: Any) -> Any:
+        if (
+            self._has_message_payloads
+            and name in {"message", "request_message", "response_message"}
+            and isinstance(value, dict)
+        ):
+            value = json_message_payload(value)
         return self._convert(value)
 
 

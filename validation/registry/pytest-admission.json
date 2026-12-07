@@ -390,7 +390,7 @@
     },
     {
       "path": "scenarios/integration/core/test_authoring_context.py",
-      "sha256": "e7e1471050c430239405903827bc5d59d71854aef0678a9d60a87cdff0238761",
+      "sha256": "e1048c19cf24af409c5b4ffd41e03bd841a75fa55ef9abda79b9b5a306555f2b",
       "kind": "behavioral",
       "tests": [
         "test_history_assembly_groups_tool_exchange",
@@ -524,7 +524,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_compaction_continuation.py",
-      "sha256": "f86c88a26808e5f518ebea555ac4c661a854891b41fd861d5e0f61cf27340237",
+      "sha256": "6c7a98df74502398557a27212f7568403e750d872182820e21be92bc26189a69",
       "kind": "behavioral",
       "tests": [
         "test_second_compaction_and_post_checkpoint_history",

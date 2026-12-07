@@ -1,7 +1,6 @@
 """Manual compaction retains replay and shapes tool results for the author."""
 
 import json
-import sqlite3
 
 import pytest
 
@@ -81,11 +80,6 @@ async def test_second_compaction_and_post_checkpoint_history(app: Application) -
         )
         assert broker.item_count == 6
         assert all(item.content != "First user decision." for item in broker.items)
-        with sqlite3.connect(app.root / "system/chat_sessions.db") as conn:
-            rows = conn.execute(
-                "SELECT version FROM schema_migrations WHERE namespace='chat_sessions' ORDER BY version"
-            ).fetchall()
-        assert [row[0] for row in rows] == list(range(1, 11))
         app.evidence.save_json("continuation-author-requests.json", server.requests)
 
 

@@ -70,6 +70,7 @@ async def execute(
         session_id=session_id,
         limit=limit,
         message_filter=message_filter,
+        native_payloads=True,
     )
     history_payloads: list[dict[str, Any]] = []
     for item in result.items:

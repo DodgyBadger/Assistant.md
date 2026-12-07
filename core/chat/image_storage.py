@@ -305,6 +305,25 @@ def _image_exclusions(
     return exclusions
 
 
+def message_payload_with_image_bytes(message: ModelMessage) -> dict[str, Any]:
+    """Keep JSON field semantics while sharing original immutable image buffers.
+
+    This host-only projection is for selection/reconstruction, not JSON export.
+    Image data is deliberately excluded before serialization to avoid base64 copies.
+    """
+    slots = image_slots(message)
+    payload = _ADAPTER.dump_python(
+        message, mode="json", exclude=_image_exclusions(slots)
+    )
+    if not isinstance(payload, dict):
+        raise TypeError("Expected a native message dictionary")
+    for part, item, image in slots:
+        content = payload["parts"][part]["content"]
+        value = content if item is None else content[item]
+        value["data"] = image.data
+    return payload
+
+
 def _project_native(message: ModelMessage) -> ModelMessage:
     slots = image_slots(message)
     if not slots:

@@ -132,6 +132,7 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
         ToolExchangeBatch,
     )
     from core.authoring.runtime import WorkflowAuthoringHost, run_authoring_monty
+    from core.chat.image_storage import image_slots
     from core.chat.tool_history import analyze_tool_history
 
     vault = app.vault("ImageHistoryAssemblyVault")
@@ -173,12 +174,34 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
         ),
         ModelResponse(parts=[TextPart(content="Finished reviewing images.")]),
     ]
+    from core.chat.history_service import ChatHistoryContext, ChatHistoryService
     from core.runtime.state import get_runtime_context
 
     store = get_runtime_context().chat_store
     store.ensure_session("image-roundtrip", vault.name, owner_principal_id="local-user")
     store.add_messages("image-roundtrip", vault.name, history)
     history = store.get_history("image-roundtrip", vault.name)
+    exported = (
+        ChatHistoryService(chat_store=store)
+        .get_conversation_history(
+            context=ChatHistoryContext(
+                message_history=tuple(history),
+                session_id="image-roundtrip",
+                vault_name=vault.name,
+                prefer_message_history=True,
+            ),
+            scope="session",
+            native_payloads=True,
+        )
+        .to_dict()
+    )
+    assert [
+        TypeAdapter(ModelMessage).validate_python(item["message"])
+        for item in exported["items"]
+    ] == history
+    assert exported["items"][0]["message"]["parts"][0]["content"][1]["data"] == (
+        base64.urlsafe_b64encode(image.data).decode()
+    )
     host = WorkflowAuthoringHost(
         workflow_id=f"{vault.name}/context/image-roundtrip",
         vault_path=str(vault),
@@ -193,7 +216,9 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
         result = await run_authoring_monty(
             workflow_id=host.workflow_id,
             host=host,
-            code=IMAGE_HISTORY_ROUNDTRIP_CODE,
+            code=IMAGE_HISTORY_ROUNDTRIP_CODE.replace(
+                "EXPECTED_IMAGE_BASE64", base64.urlsafe_b64encode(image.data).decode()
+            ),
         )
     assembled = result.value
     assert isinstance(assembled, AssembleContextResult)
@@ -209,6 +234,15 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
     ]
     assert restored == history[:3]
     assert analyze_tool_history(restored).ok
+    for original_message, restored_message in zip(history[:3], restored, strict=True):
+        original_images = list(image_slots(original_message))
+        restored_images = list(image_slots(restored_message))
+        for original_slot, restored_slot in zip(
+            original_images, restored_images, strict=True
+        ):
+            assert (
+                restored_slot[2].data is original_slot[2].data
+            ), "Selecting history must reuse immutable original image buffers"
     projected = "\n".join(item.text for item in assembled.messages)
     for encoded in (base64.b64encode(image.data), base64.urlsafe_b64encode(image.data)):
         if encoded.decode() in projected:
@@ -223,6 +257,7 @@ retrieved = await retrieve_history(scope="session", limit="all")
 assert retrieved.item_count == 3
 assert retrieved.items[0].message["parts"][0]["content"][0] == "Inspect the image."
 assert retrieved.items[0].message["parts"][0]["part_kind"] == "user-prompt"
+assert retrieved.items[0].message["parts"][0]["content"][1]["data"] == "EXPECTED_IMAGE_BASE64"
 batch = retrieved.items[1]
 assert len(batch.exchanges) == 2
 assert batch.exchanges[0].tool_name == "file_read"

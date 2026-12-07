@@ -10,6 +10,7 @@ from pydantic import TypeAdapter
 from pydantic_ai.messages import ModelMessage
 
 from core.chat.chat_store import ChatStore, StoredChatMessage, StoredChatToolEvent
+from core.chat.image_storage import message_payload_with_image_bytes
 from core.utils.messages import extract_role_and_text, run_slice
 
 _MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
@@ -74,7 +75,17 @@ class ConversationHistoryResult:
             "scope": self.scope,
             "session_id": self.session_id,
             "item_count": self.item_count,
-            "items": [asdict(item) for item in self.items],
+            "items": [
+                asdict(item)
+                | {
+                    "message": (
+                        json_message_payload(item.message)
+                        if item.message is not None
+                        else None
+                    )
+                }
+                for item in self.items
+            ],
             "metadata": self.metadata,
         }
 
@@ -127,6 +138,7 @@ class ConversationHistoryProvider(Protocol):
         session_id: str | None = None,
         limit: int | str = "all",
         message_filter: str = "all",
+        native_payloads: bool = False,
     ) -> ConversationHistoryResult: ...
 
     def get_tool_events(
@@ -154,6 +166,7 @@ class InMemoryConversationHistoryProvider:
         session_id: str | None = None,
         limit: int | str = "all",
         message_filter: str = "all",
+        native_payloads: bool = False,
     ) -> ConversationHistoryResult:
         normalized_scope = _normalize_scope(scope)
         normalized_filter = _normalize_message_filter(message_filter)
@@ -177,7 +190,11 @@ class InMemoryConversationHistoryProvider:
         selected = _filter_messages(selected, normalized_filter)
 
         items = tuple(
-            _normalize_message(message, session_id=requested_session_id)
+            _normalize_message(
+                message,
+                session_id=requested_session_id,
+                native_payloads=native_payloads,
+            )
             for message in selected
         )
         return ConversationHistoryResult(
@@ -228,6 +245,7 @@ class SQLiteConversationHistoryProvider:
         session_id: str | None = None,
         limit: int | str = "all",
         message_filter: str = "all",
+        native_payloads: bool = False,
     ) -> ConversationHistoryResult:
         normalized_scope = _normalize_scope(scope)
         normalized_filter = _normalize_message_filter(message_filter)
@@ -255,7 +273,11 @@ class SQLiteConversationHistoryProvider:
             stored_messages = stored_messages[-numeric_limit:]
 
         items = tuple(
-            _normalize_stored_message(message, session_id=requested_session_id)
+            _normalize_stored_message(
+                message,
+                session_id=requested_session_id,
+                native_payloads=native_payloads,
+            )
             for message in stored_messages
         )
         return ConversationHistoryResult(
@@ -319,6 +341,7 @@ class ChatHistoryService:
         session_id: str | None = None,
         limit: int | str = "all",
         message_filter: str = "all",
+        native_payloads: bool = False,
     ) -> ConversationHistoryResult:
         provider = self.resolve_conversation_history_provider(
             context=context,
@@ -329,6 +352,7 @@ class ChatHistoryService:
             session_id=session_id,
             limit=limit,
             message_filter=message_filter,
+            native_payloads=native_payloads,
         )
 
     def get_conversation_tool_events(
@@ -422,6 +446,7 @@ def _normalize_message(
     message: ModelMessage,
     *,
     session_id: str | None,
+    native_payloads: bool = False,
 ) -> ConversationHistoryItem:
     role, content = extract_role_and_text(message)
     run_id = getattr(message, "run_id", None)
@@ -431,7 +456,7 @@ def _normalize_message(
         session_id=session_id,
         run_id=run_id,
         message_type=type(message).__name__,
-        message=_dump_message_payload(message),
+        message=_dump_message_payload(message, native_payloads=native_payloads),
         metadata={
             "role": role,
             "run_id": run_id,
@@ -441,7 +466,10 @@ def _normalize_message(
 
 
 def _normalize_stored_message(
-    message: StoredChatMessage, *, session_id: str | None
+    message: StoredChatMessage,
+    *,
+    session_id: str | None,
+    native_payloads: bool = False,
 ) -> ConversationHistoryItem:
     run_id = getattr(message.message, "run_id", None)
     return ConversationHistoryItem(
@@ -452,7 +480,8 @@ def _normalize_stored_message(
         message_type=message.message_type,
         sequence_index=message.sequence_index,
         direction=message.direction,
-        message=_dump_message_payload(message.message) or {},
+        message=_dump_message_payload(message.message, native_payloads=native_payloads)
+        or {},
         metadata={
             "role": message.role,
             "run_id": run_id,
@@ -538,9 +567,23 @@ def _load_json_value(raw_value: str | None) -> Any:
         return raw_value
 
 
-def _dump_message_payload(message: ModelMessage) -> dict[str, Any] | None:
+def _dump_message_payload(
+    message: ModelMessage, *, native_payloads: bool = False
+) -> dict[str, Any] | None:
+    if native_payloads:
+        # Do not silently downgrade image-bearing selection to text on failure.
+        return message_payload_with_image_bytes(message)
     try:
         payload = _MODEL_MESSAGE_ADAPTER.dump_python(message, mode="json")
     except Exception:
         return None
     return payload if isinstance(payload, dict) else {"value": payload}
+
+
+def json_message_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Encode a native/Python message projection for explicit JSON inspection."""
+    message = _MODEL_MESSAGE_ADAPTER.validate_python(payload)
+    encoded = _dump_message_payload(message)
+    if encoded is None:
+        raise ValueError("Unable to serialize conversation message payload")
+    return encoded
