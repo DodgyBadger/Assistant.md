@@ -62,7 +62,7 @@ from core.logger import UnifiedLogger
 from core.mcp import MCPReadinessSnapshot, MCPUnavailableConnection
 from core.runtime.buffers import BufferStore
 from core.runtime.execution_tasks import get_current_execution_task
-from core.runtime.image_memory import ImageMemoryLease
+from core.runtime.image_memory import ImageMemoryLease, bind_image_memory_lease
 from core.runtime.state import get_runtime_context, has_runtime_context
 from core.settings import (
     get_chat_model_requests_limit,
@@ -74,6 +74,7 @@ from core.settings import (
 from core.tools.failures import classify_exception
 from core.utils.image_validation import (
     ImageFileTooLargeError,
+    estimate_image_decode_bytes,
     read_image_content,
     validate_image_bytes,
 )
@@ -891,7 +892,7 @@ def _resolve_image_prompt(
         seen_paths.add(resolved_key)
 
         try:
-            file_content = read_image_content(resolved_path)
+            file_content = read_image_content(resolved_path, already_reserved=True)
         except ImageFileTooLargeError as exc:
             _check_image_size(candidate, exc.size_bytes)
             raise
@@ -983,6 +984,7 @@ async def _reserve_chat_image_memory(
         )
     else:
         original_bytes = history_image_bytes(message_history_override)
+    decoded_bytes = 0
     root = Path(vault_path).resolve()
     seen: set[Path] = set()
     for value in image_paths or []:
@@ -997,11 +999,15 @@ async def _reserve_chat_image_memory(
             size = candidate.stat().st_size
             _check_image_size(value, size)
             original_bytes += size
+            decoded_bytes = max(decoded_bytes, estimate_image_decode_bytes(candidate))
             seen.add(candidate)
     for upload in image_uploads or []:
         _check_image_size(upload.display_name, upload.size_bytes)
         original_bytes += upload.size_bytes
-    return await get_runtime_context().image_memory.acquire(original_bytes)
+        decoded_bytes = max(decoded_bytes, upload.decoded_bytes)
+    return await get_runtime_context().image_memory.acquire(
+        original_bytes, decoded_bytes=decoded_bytes
+    )
 
 
 async def _prepare_chat_execution(
@@ -1046,14 +1052,17 @@ async def _prepare_chat_execution(
             )
         )
 
-        user_prompt, prompt_for_history, attached_image_count = _resolve_image_prompt(
-            prompt_text=prompt,
-            history_prompt_text=display_prompt,
-            image_paths=image_paths,
-            image_uploads=image_uploads,
-            vault_path=vault_path,
-            image_memory_lease=lease,
-        )
+        with bind_image_memory_lease(lease, (vault_name, session_id)):
+            user_prompt, prompt_for_history, attached_image_count = (
+                _resolve_image_prompt(
+                    prompt_text=prompt,
+                    history_prompt_text=display_prompt,
+                    image_paths=image_paths,
+                    image_uploads=image_uploads,
+                    vault_path=vault_path,
+                    image_memory_lease=lease,
+                )
+            )
         close_image_uploads(image_uploads)
         mcp_chat = await _acquire_chat_mcp_capabilities()
         try:

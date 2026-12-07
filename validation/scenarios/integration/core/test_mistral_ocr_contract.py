@@ -341,3 +341,40 @@ async def test_invalid_image_import_preserves_source_and_never_calls_ocr(
         assert len(server.calls) == 1
         data_url = server.calls[0]["payload"]["document"]["image_url"]
         assert base64.b64decode(data_url.split(",", 1)[1], validate=True) == image
+        from PIL import Image
+
+        pixel_path = vault / "many-pixels.jpg"
+        with Image.new("RGB", (2048, 2048), color=(24, 80, 120)) as pixels:
+            pixels.save(pixel_path, format="JPEG")
+        original = pixel_path.read_bytes()
+        assert (
+            app.request(
+                "/api/system/settings/general/image_memory_budget_mb",
+                "PUT",
+                {"value": "136"},
+            ).status_code
+            == 200
+        )
+        pixel_id, pixel_refused = await run_import(app, vault, source="many-pixels.jpg")
+        assert (
+            pixel_refused.status == "failed"
+        ), "OCR decoded pixels outside the shared budget"
+        assert pixel_refused.outputs == [] and len(server.calls) == 1
+        assert (
+            terminal_activity(app, pixel_id, "ingestion_job_failed")["error_type"]
+            == "ImageMemoryCapacityError"
+        )
+        assert pixel_path.read_bytes() == original
+        assert (
+            app.request(
+                "/api/system/settings/general/image_memory_budget_mb",
+                "PUT",
+                {"value": "192"},
+            ).status_code
+            == 200
+        )
+        _, pixel_good = await run_import(app, vault, source="many-pixels.jpg")
+        assert pixel_good.status == "completed" and len(server.calls) == 2
+        payload = server.calls[-1]["payload"]["document"]["image_url"]
+        assert base64.b64decode(payload.split(",", 1)[1], validate=True) == original
+        assert pixel_path.read_bytes() == original

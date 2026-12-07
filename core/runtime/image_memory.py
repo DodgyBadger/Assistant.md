@@ -42,7 +42,8 @@ class ImageMemoryCapacityError(ValueError):
             "nested_run_capacity": "other image work is using the budget",
             "queue_full": "too much image work is already waiting",
             "capacity_wait_timeout": "timed out waiting for image capacity",
-            "run_growth_capacity": "additional images exceed available capacity",
+            "run_growth_capacity": "additional image processing exceeds available capacity",
+            "capacity_busy": "other image work is using the budget",
         }[reason]
         self.reason = reason
         self.required_bytes = required
@@ -50,7 +51,8 @@ class ImageMemoryCapacityError(ValueError):
         super().__init__(
             f"Image workload needs about {required / _MIB:.1f} MiB of working allowance; "
             f"the shared image budget is {capacity / _MIB:.1f} MiB ({description}). "
-            "Compact the conversation or use fewer images, wait for other image work to finish, "
+            "Use fewer images or lower-resolution copies, compact retained image history, "
+            "wait for other image work to finish, "
             "or increase image_memory_budget_mb if the container has enough memory."
         )
 
@@ -61,10 +63,10 @@ def _limit() -> int:
     return get_image_memory_budget_bytes()
 
 
-def _working_bytes(original_bytes: int) -> int:
+def _working_bytes(original_bytes: int, decoded_bytes: int = 0) -> int:
     return (
-        _RUN_HEADROOM + original_bytes * _SERIALIZATION_FACTOR
-        if original_bytes > 0
+        _RUN_HEADROOM + original_bytes * _SERIALIZATION_FACTOR + decoded_bytes
+        if original_bytes > 0 or decoded_bytes > 0
         else 0
     )
 
@@ -75,13 +77,25 @@ class ImageMemoryLease:
     original_bytes: int
     reserved_bytes: int
     active: bool = True
+    decoded_bytes: int = 0
+    _holds: int = 0
+    _closing: bool = False
 
-    def ensure(self, original_bytes: int) -> None:
+    def ensure(self, original_bytes: int, *, decoded_bytes: int = 0) -> None:
         """Grow without waiting while existing images remain held by this run."""
-        self.budget.grow(self, original_bytes)
+        self.budget.grow(self, original_bytes, decoded_bytes=decoded_bytes)
 
     def close(self) -> None:
         self.budget.release(self)
+
+    @contextmanager
+    def hold(self) -> Iterator[None]:
+        """Keep an in-flight synchronous operation accounted after caller cancellation."""
+        self.budget.retain(self)
+        try:
+            yield
+        finally:
+            self.budget.unretain(self)
 
 
 class ImageMemoryBudget:
@@ -94,11 +108,11 @@ class ImageMemoryBudget:
         self._waiters: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
 
     async def acquire(
-        self, original_bytes: int, *, wait_seconds: float = 30
+        self, original_bytes: int, *, decoded_bytes: int = 0, wait_seconds: float = 30
     ) -> ImageMemoryLease:
-        if original_bytes < 0:
+        if original_bytes < 0 or decoded_bytes < 0:
             raise ValueError("Image bytes cannot be negative")
-        required = _working_bytes(original_bytes)
+        required = _working_bytes(original_bytes, decoded_bytes)
         event = asyncio.Event()
         loop = asyncio.get_running_loop()
         try:
@@ -114,7 +128,12 @@ class ImageMemoryBudget:
                             )
                         if required == 0 or self._used + required <= capacity:
                             self._used += required
-                            return ImageMemoryLease(self, original_bytes, required)
+                            return ImageMemoryLease(
+                                self,
+                                original_bytes,
+                                required,
+                                decoded_bytes=decoded_bytes,
+                            )
                         parent = _current_lease.get()
                         if parent is not None and parent.active:
                             raise ImageMemoryCapacityError(
@@ -142,34 +161,86 @@ class ImageMemoryBudget:
             with self._lock:
                 self._waiters.pop(event, None)
 
-    def grow(self, lease: ImageMemoryLease, original_bytes: int) -> None:
+    def acquire_sync(
+        self, original_bytes: int = 0, *, decoded_bytes: int = 0
+    ) -> ImageMemoryLease:
+        """Admit worker work without blocking an event loop or its awaiting parent."""
+        if original_bytes < 0 or decoded_bytes < 0:
+            raise ValueError("Image bytes cannot be negative")
+        required = _working_bytes(original_bytes, decoded_bytes)
+        with self._lock:
+            capacity = self._limit()
+            if required > capacity or self._used + required > capacity:
+                raise ImageMemoryCapacityError(
+                    reason=(
+                        "workload_too_large" if required > capacity else "capacity_busy"
+                    ),
+                    required=required,
+                    capacity=capacity,
+                )
+            self._used += required
+            return ImageMemoryLease(
+                self, original_bytes, required, decoded_bytes=decoded_bytes
+            )
+
+    def grow(
+        self, lease: ImageMemoryLease, original_bytes: int, *, decoded_bytes: int = 0
+    ) -> None:
+        if original_bytes < 0 or decoded_bytes < 0:
+            raise ValueError("Image bytes cannot be negative")
         with self._lock:
             if not lease.active:
                 raise RuntimeError("Image memory reservation is closed")
-            if original_bytes <= lease.original_bytes:
-                return
-            required = _working_bytes(original_bytes)
+            originals = max(original_bytes, lease.original_bytes)
+            decoded = max(decoded_bytes, lease.decoded_bytes)
+            required = _working_bytes(originals, decoded)
             increase = required - lease.reserved_bytes
+            if increase <= 0:
+                return
             capacity = self._limit()
             if required > capacity or self._used + increase > capacity:
                 raise ImageMemoryCapacityError(
                     reason="run_growth_capacity", required=required, capacity=capacity
                 )
             self._used += increase
-            lease.original_bytes = original_bytes
+            lease.original_bytes = originals
+            lease.decoded_bytes = decoded
             lease.reserved_bytes = required
+            _observe(
+                "image_memory_grown",
+                original_bytes=originals,
+                decoded_bytes=decoded,
+                reserved_bytes=required,
+            )
+
+    def retain(self, lease: ImageMemoryLease) -> None:
+        with self._lock:
+            if not lease.active or lease._closing:
+                raise RuntimeError("Image memory reservation is closed")
+            lease._holds += 1
+
+    def unretain(self, lease: ImageMemoryLease) -> None:
+        with self._lock:
+            lease._holds -= 1
+            if lease._holds == 0 and lease._closing:
+                self._release_locked(lease)
 
     def release(self, lease: ImageMemoryLease) -> None:
         with self._lock:
             if not lease.active:
                 return
-            lease.active = False
-            self._used -= lease.reserved_bytes
-            if lease.reserved_bytes:
-                _observe("image_memory_released", reserved_bytes=lease.reserved_bytes)
-            for event, loop in self._waiters.items():
-                if not loop.is_closed():
-                    loop.call_soon_threadsafe(event.set)
+            lease._closing = True
+            if lease._holds == 0:
+                self._release_locked(lease)
+
+    def _release_locked(self, lease: ImageMemoryLease) -> None:
+        lease.active = False
+        self._used -= lease.reserved_bytes
+        if lease.reserved_bytes:
+            _observe("image_memory_released", reserved_bytes=lease.reserved_bytes)
+        for event, loop in self._waiters.items():
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(event.set)
 
 
 _current_source: ContextVar[tuple[ImageMemoryLease, tuple[str, str] | None] | None] = (
@@ -228,6 +299,43 @@ async def image_work_scope(
     lease = await get_runtime_context().image_memory.acquire(original_bytes)
     try:
         with bind_image_memory_lease(lease, source):
+            yield lease
+    finally:
+        lease.close()
+
+
+@contextmanager
+def synchronous_image_work(
+    original_bytes: int = 0,
+    *,
+    decoded_bytes: int = 0,
+    add_originals: bool = False,
+    independent: bool = False,
+) -> Iterator[ImageMemoryLease | None]:
+    """Own synchronous worker lifetime or retain a live caller through local work."""
+    from core.runtime.state import get_runtime_context, has_runtime_context
+
+    parent = _current_lease.get()
+    if parent is not None and not independent:
+        with parent.hold():
+            parent.ensure(
+                (
+                    parent.original_bytes + original_bytes
+                    if add_originals
+                    else max(parent.original_bytes, original_bytes)
+                ),
+                decoded_bytes=decoded_bytes,
+            )
+            yield parent
+        return
+    if not has_runtime_context():
+        yield None
+        return
+    lease = get_runtime_context().image_memory.acquire_sync(
+        original_bytes, decoded_bytes=decoded_bytes
+    )
+    try:
+        with bind_image_memory_lease(lease):
             yield lease
     finally:
         lease.close()

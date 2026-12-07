@@ -69,6 +69,7 @@ class ImageMemoryCapability(AbstractCapability[Any]):
             data={
                 "event": "image_memory_admitted",
                 "original_bytes": required,
+                "decoded_bytes": lease.decoded_bytes,
                 "reserved_bytes": lease.reserved_bytes,
             },
         )

@@ -86,7 +86,7 @@ settings:
     restart_required: false
   image_memory_budget_mb:
     value: 768
-    description: "Shared working allowance in MiB for image-bearing model runs, including estimated request buffers. Oversized work is refused; busy work waits briefly. Leave container headroom for browsers and other application work. Changes affect new work; this is not a hard container-memory limit."
+    description: "Shared working allowance in MiB for image processing, image imports/OCR and image-bearing model runs, including decoded pixels and estimated request buffers. Oversized work is refused; async model work waits briefly when capacity is busy. Leave container headroom for browsers and other application work. Changes affect new work; this is not a hard container-memory limit."
     category: "Resilience"
     restart_required: false
   model_stream_retries:

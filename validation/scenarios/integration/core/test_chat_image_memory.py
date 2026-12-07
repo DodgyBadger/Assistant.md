@@ -140,7 +140,7 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
             app.request(
                 "/api/system/settings/general/image_memory_budget_mb",
                 "PUT",
-                {"value": "129"},
+                {"value": "132"},
             ).status_code
             == 200
         )
@@ -251,3 +251,54 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         assert app.events.contains(
             "chat_image_stage_released", fields={"staging_id": admitted_id}
         )
+
+        from PIL import Image
+
+        pixel_path = vault / "many-pixels.jpg"
+        with Image.new("RGB", (2048, 2048), color=(24, 80, 120)) as pixels:
+            pixels.save(pixel_path, format="JPEG")
+        original = pixel_path.read_bytes()
+        before_pixel_run = len(server.requests)
+        assert (
+            app.request(
+                "/api/system/settings/general/image_memory_budget_mb",
+                "PUT",
+                {"value": "136"},
+            ).status_code
+            == 200
+        )
+        refused_pixels = await chat_turn(
+            app,
+            {
+                "vault_name": vault.name,
+                "session_id": "pixel-refusal",
+                "model": "session-ops-model",
+                "prompt": "Inspect this image",
+                "image_paths": ["many-pixels.jpg"],
+            },
+        )
+        assert (
+            refused_pixels["task"]["status"] == "failed"
+        ), "Decoded pixels were omitted from admission"
+        assert len(server.requests) == before_pixel_run
+        assert (
+            app.request(
+                "/api/system/settings/general/image_memory_budget_mb",
+                "PUT",
+                {"value": "192"},
+            ).status_code
+            == 200
+        )
+        admitted_pixels = await chat_turn(
+            app,
+            {
+                "vault_name": vault.name,
+                "session_id": "pixel-admitted",
+                "model": "session-ops-model",
+                "prompt": "Inspect this image",
+                "image_paths": ["many-pixels.jpg"],
+            },
+        )
+        assert admitted_pixels["task"]["status"] == "completed"
+        assert list(image_payloads(server.requests[-1])) == [original]
+        assert pixel_path.read_bytes() == original

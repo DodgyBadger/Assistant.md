@@ -12,6 +12,7 @@ from pydantic_ai import BinaryContent
 from core.logger import UnifiedLogger
 from core.runtime.image_memory import ImageMemoryLease
 from core.runtime.paths import get_system_root
+from core.utils.image_validation import estimate_image_decode_bytes
 
 logger = UnifiedLogger(tag="chat-image-upload")
 
@@ -39,6 +40,7 @@ class UploadedImageAttachment:
     media_type: str
     _file: BinaryIO = field(repr=False)
     size_bytes: int = field(default=0, init=False)
+    decoded_bytes: int = field(default=0, init=False)
     staging_id: str = field(default_factory=lambda: uuid4().hex, init=False)
     _sealed: bool = field(default=False, init=False, repr=False)
 
@@ -65,6 +67,7 @@ class UploadedImageAttachment:
     def seal(self) -> None:
         self._file.flush()
         self._file.seek(0)
+        self.decoded_bytes = estimate_image_decode_bytes(self._file)
         self._sealed = True
         _observe("chat_image_staged", self)
 
@@ -73,7 +76,9 @@ class UploadedImageAttachment:
             raise RuntimeError(
                 "Uploaded images require staging and a live image reservation"
             )
-        lease.ensure(max(lease.original_bytes, self.size_bytes))
+        lease.ensure(
+            max(lease.original_bytes, self.size_bytes), decoded_bytes=self.decoded_bytes
+        )
         self._file.seek(0)
         data = self._file.read(self.size_bytes + 1)
         if len(data) != self.size_bytes:

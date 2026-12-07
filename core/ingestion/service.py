@@ -44,6 +44,7 @@ from core.ingestion.storage import (
     store_rendered_artifacts,
 )
 from core.logger import UnifiedLogger
+from core.runtime.image_memory import ImageMemoryCapacityError, synchronous_image_work
 from core.runtime.paths import get_data_root
 from core.settings.secrets_store import secret_has_value
 from core.settings.store import get_general_settings
@@ -124,6 +125,11 @@ class IngestionService:
         update_job_status(job_id, JobStatus.FAILED, error)
 
     def process_job(self, job_id: int) -> None:
+        """Own source/decoded/serialization memory until the synchronous worker ends."""
+        with synchronous_image_work(independent=True):
+            self._process_job(job_id)
+
+    def _process_job(self, job_id: int) -> None:
         """
         Process a single ingestion job end-to-end.
         """
@@ -1065,6 +1071,8 @@ class IngestionService:
                     if extractor_fn.__code__.co_argcount > 1
                     else extractor_fn(raw_doc)
                 )
+            except ImageMemoryCapacityError:
+                raise
             except Exception as exc:
                 warning = f"{strat}:error:{exc}"
                 warnings.append(warning)

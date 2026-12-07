@@ -1688,7 +1688,7 @@
     },
     {
       "path": "scenarios/integration/core/test_mistral_ocr_contract.py",
-      "sha256": "6467aa45c168a2e03dd8fd3a957faaca1d2fe40f30c957d4987121a8383e8eb1",
+      "sha256": "f385400c9dd1219a7bae19fd7d7cd54a1be43dad4ab64570f72638dd24cc4ce5",
       "kind": "behavioral",
       "tests": [
         "test_ocr_enrichment_and_direct_document_transport",
@@ -3795,7 +3795,7 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "7dc2de957a6cbc3747c7b71e26ffc2894b8831318997cedb613871917c7f874f",
+      "sha256": "d309b07cb394c13cce484c40e15400d8a6d8da8d48626c64ffcd44091c8671d5",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
       ]
