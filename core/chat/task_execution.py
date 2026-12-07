@@ -84,7 +84,7 @@ from core.tools.failures import (
     classify_exception,
     classify_tool_result_state,
 )
-from core.utils.messages import extract_user_prompt_text
+from core.utils.messages import extract_user_prompt_text, is_tool_retry
 from core.utils.tokens import estimate_token_count
 from core.vault_state.rollback import rollback_task_file_mutations
 
@@ -2052,7 +2052,11 @@ async def _publish_tool_call_finished(
         )
         result_content = getattr(result_part, "content", None)
     result_metadata = _tool_result_event_metadata(result_part)
-    outcome = str(getattr(result_part, "outcome", "success") or "success")
+    outcome = (
+        "retried"
+        if is_tool_retry(result_part)
+        else str(getattr(result_part, "outcome", "success") or "success")
+    )
     terminal_state = classify_tool_result_state(
         outcome=outcome,
         metadata=result_metadata,

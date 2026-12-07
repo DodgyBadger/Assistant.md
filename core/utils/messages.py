@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
+from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
     ModelRequest,
     ModelResponse,
     NativeToolReturnPart,
+    RetryPromptPart,
     SystemPromptPart,
     TextPart,
     ToolCallPart,
@@ -20,6 +22,9 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_core import to_jsonable_python
+
+_MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
+LEGACY_RETRY_PART_KIND = "retry-prompt"
 
 MessageSourceKind = Literal[
     "user",
@@ -41,6 +46,44 @@ class MessageProjection:
     content_text: str
     source_kind: MessageSourceKind
     tool_names: tuple[str, ...]
+
+
+def is_tool_retry(part: object) -> TypeGuard[ToolReturnPart | RetryPromptPart]:
+    """Recognize tool-bound retry feedback in either SDK representation."""
+    return (isinstance(part, ToolReturnPart) and part.outcome == "retried") or (
+        isinstance(part, RetryPromptPart) and part.tool_name is not None
+    )
+
+
+def is_custom_tool_reply(part: object) -> TypeGuard[ToolReturnPart | RetryPromptPart]:
+    """Recognize a reply to a custom tool invocation, including a retry."""
+    return isinstance(part, ToolReturnPart) or is_tool_retry(part)
+
+
+def validate_model_message_payload(payload: object) -> ModelMessage:
+    """Decode a stored message, preserving invalid legacy invocation identity."""
+    message = _MODEL_MESSAGE_ADAPTER.validate_python(payload)
+    if isinstance(message, ModelRequest) and isinstance(payload, dict):
+        stored_parts = payload.get("parts")
+        if isinstance(stored_parts, list):
+            for part, stored in zip(message.parts, stored_parts, strict=True):
+                if (
+                    is_tool_retry(part)
+                    and isinstance(stored, dict)
+                    and stored.get("part_kind") == LEGACY_RETRY_PART_KIND
+                    and stored.get("tool_call_id") in (None, "")
+                ):
+                    # The SDK generates a fresh ID for this malformed legacy part.
+                    # Keep it invalid so integrity checks and fingerprints agree.
+                    part.tool_call_id = ""
+    return message
+
+
+def validate_model_message_json(encoded: str) -> ModelMessage:
+    """Keep normal message decoding on the SDK's direct JSON path."""
+    if f'"{LEGACY_RETRY_PART_KIND}"' in encoded:
+        return validate_model_message_payload(json.loads(encoded))
+    return _MODEL_MESSAGE_ADAPTER.validate_json(encoded)
 
 
 def _model_request_has_user_prompt(message: ModelRequest) -> bool:
@@ -114,7 +157,9 @@ def project_message(msg: ModelMessage) -> MessageProjection:
                 if isinstance(part_content, str):
                     rendered_parts.append(part_content)
                     source_kinds.add("system")
-            elif isinstance(part, ToolReturnPart | NativeToolReturnPart):
+            elif isinstance(
+                part, ToolReturnPart | NativeToolReturnPart
+            ) and not is_tool_retry(part):
                 tool_name = (
                     getattr(part, "tool_name", None)
                     or getattr(part, "tool_call_id", None)

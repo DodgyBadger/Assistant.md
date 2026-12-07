@@ -110,6 +110,13 @@ async def test_actual_tool_retry_retains_admissible_canonical_history(
             "tool-retry-history", vault.name
         )
         integrity = analyze_tool_history(messages)
+        app.evidence.save_json("actual-retry-integrity.json", integrity.to_dict())
         assert integrity.ok, integrity.to_dict()
         assert (integrity.tool_call_count, integrity.tool_return_count) == (2, 1)
-        app.evidence.save_json("actual-retry-integrity.json", integrity.to_dict())
+        results = [
+            (event["outcome"], event["terminal_state"])
+            for event in result["events"]
+            if event["event"] == "tool_call_finished"
+            and event["tool_name"] == "session_ops"
+        ]
+        assert results == [("retried", "failed"), ("success", "completed")]

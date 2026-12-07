@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import TypeAdapter
 from pydantic_ai import RunContext
 from pydantic_ai.messages import (
     ModelMessage,
@@ -47,10 +46,9 @@ from core.constants import VALID_WEEK_DAYS
 from core.logger import UnifiedLogger
 from core.runtime.state import get_runtime_context, has_runtime_context
 from core.utils.hash import hash_file_content
-from core.utils.messages import extract_role_and_text
+from core.utils.messages import extract_role_and_text, validate_model_message_payload
 
 logger = UnifiedLogger(tag="context-manager")
-_MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +286,7 @@ def _context_message_to_model_message(message: ContextMessage) -> ModelMessage:
 
 def _deserialize_model_message(payload: dict[str, Any]) -> ModelMessage | None:
     try:
-        message = _MODEL_MESSAGE_ADAPTER.validate_python(payload)
+        message = validate_model_message_payload(payload)
     except Exception:
         return None
     return message if isinstance(message, ModelRequest | ModelResponse) else None

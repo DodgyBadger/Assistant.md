@@ -15,6 +15,8 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
+    RetryPromptPart,
     SystemPromptPart,
     ToolCallPart,
     ToolReturnPart,
@@ -84,7 +86,7 @@ from core.settings import (
     get_persist_model_reasoning_parts,
 )
 from core.utils.history_tokens import estimate_history_tokens
-from core.utils.messages import render_content_text
+from core.utils.messages import is_tool_retry, render_content_text
 from core.utils.provider_errors import provider_exception_details
 
 from .chat_store import ChatStore, StoredChatMessage, _message_for_model_history
@@ -1851,8 +1853,12 @@ def _render_message_text(message: ModelMessage) -> str:
     for part in getattr(message, "parts", ()) or ():
         if isinstance(part, ToolCallPart):
             rendered.append(f"[tool call] {getattr(part, 'tool_name', 'tool')}")
+        elif is_tool_retry(part):
+            rendered.append(f"[tool retry] {part.tool_name}")
         elif isinstance(part, ToolReturnPart):
             rendered.append(_render_tool_return_for_compaction(part))
+        elif isinstance(part, RetryFeedbackPart | RetryPromptPart):
+            rendered.append("[model retry feedback]")
         else:
             content = getattr(part, "content", None)
             text = render_content_text(content)

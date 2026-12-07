@@ -17,7 +17,7 @@ from core.authoring.helpers.common import build_capability
 from core.chat.history_service import ChatHistoryContext, ChatHistoryService
 from core.chat.tool_history import analyze_tool_history_payloads
 from core.logger import UnifiedLogger
-from core.utils.messages import render_content_text
+from core.utils.messages import LEGACY_RETRY_PART_KIND, render_content_text
 
 _CHAT_HISTORY_SERVICE = ChatHistoryService()
 logger = UnifiedLogger(tag="authoring-host")
@@ -225,7 +225,13 @@ def _consume_tool_exchange(
 
     second_parts = list(second_message.get("parts") or ())
     tool_return_parts = [
-        part for part in second_parts if part.get("part_kind") == "tool-return"
+        part
+        for part in second_parts
+        if part.get("part_kind") == "tool-return"
+        or (
+            part.get("part_kind") == LEGACY_RETRY_PART_KIND
+            and part.get("tool_name") is not None
+        )
     ]
     if not tool_return_parts:
         return None, 1
@@ -275,8 +281,13 @@ def _tool_call_arguments(tool_call_part: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def _tool_return_text(tool_return_part: dict[str, Any]) -> str | None:
-    result_text = tool_return_part.get("content")
-    return None if result_text is None else render_content_text(result_text)
+    content = tool_return_part.get("content")
+    if (
+        tool_return_part.get("outcome") == "retried"
+        or tool_return_part.get("part_kind") == LEGACY_RETRY_PART_KIND
+    ):
+        return f"Retry requested: {render_content_text(content)}".rstrip()
+    return None if content is None else render_content_text(content)
 
 
 def _contract() -> dict[str, object]:

@@ -21,6 +21,11 @@ from pydantic_ai.messages import (
 from pydantic_core import to_json
 
 from core.utils.image_validation import read_image_dimensions
+from core.utils.messages import (
+    LEGACY_RETRY_PART_KIND,
+    validate_model_message_json,
+    validate_model_message_payload,
+)
 
 _ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
 _LIST_ADAPTER: TypeAdapter[list[ModelMessage]] = TypeAdapter(list[ModelMessage])
@@ -204,7 +209,7 @@ def _resolve(payload: dict[str, Any], load: Callable[[str], bytes]) -> ModelMess
         except (KeyError, IndexError, TypeError) as exc:
             raise ImageStorageError("Malformed image storage manifest") from exc
     try:
-        return _ADAPTER.validate_python(payload)
+        return validate_model_message_payload(payload)
     except ValidationError:
         raise ImageStorageError(
             "Invalid stored image message after hydration"
@@ -247,14 +252,14 @@ def decode_message(
         return cache[digest]
 
     if _MANIFEST not in encoded:
-        return _ADAPTER.validate_json(encoded)
+        return validate_model_message_json(encoded)
     return _resolve(json.loads(encoded), load)
 
 
 def metadata_message(encoded: str) -> ModelMessage:
     """Build a text/protocol projection without opening image BLOBs; never replay it."""
     if _MANIFEST not in encoded:
-        return _project_native(_ADAPTER.validate_json(encoded))
+        return _project_native(validate_model_message_json(encoded))
     return _resolve(json.loads(encoded), lambda digest: b"")
 
 
@@ -271,7 +276,7 @@ def encode_messages(
 def decode_messages(
     conn: sqlite3.Connection, owner: ImageOwner, encoded: str
 ) -> list[ModelMessage]:
-    if _MANIFEST not in encoded:
+    if _MANIFEST not in encoded and f'"{LEGACY_RETRY_PART_KIND}"' not in encoded:
         return _LIST_ADAPTER.validate_json(encoded)
     payloads = json.loads(encoded)
     if not isinstance(payloads, list):
@@ -335,7 +340,7 @@ def _project_native(message: ModelMessage) -> ModelMessage:
         content = payload["parts"][part]["content"]
         value = content if item is None else content[item]
         value["data"] = b""
-    return _ADAPTER.validate_python(payload)
+    return validate_model_message_payload(payload)
 
 
 def inspect_message(
@@ -345,7 +350,7 @@ def inspect_message(
     from core.utils.history_tokens import estimate_history_tokens, estimate_image_tokens
 
     if _MANIFEST not in encoded:
-        native = _ADAPTER.validate_json(encoded)
+        native = validate_model_message_json(encoded)
         return ImageHistoryProjection(
             _project_native(native),
             estimate_history_tokens([native]),
@@ -408,7 +413,7 @@ def metadata_fingerprint(encoded: str) -> str:
     payload = json.loads(encoded)
     manifest = payload.get(_MANIFEST) if isinstance(payload, dict) else None
     if manifest is None:
-        return native_fingerprint(_ADAPTER.validate_json(encoded))
+        return native_fingerprint(validate_model_message_json(encoded))
     message = _resolve(payload, lambda digest: b"")
     images = sorted(
         manifest["images"],

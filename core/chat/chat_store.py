@@ -15,10 +15,8 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
     NativeToolReturnPart,
-    RetryPromptPart,
     ThinkingPart,
     ToolCallPart,
-    ToolReturnPart,
 )
 from pydantic_core import to_jsonable_python
 
@@ -45,7 +43,7 @@ from core.identity import normalize_principal_id
 from core.logger import UnifiedLogger
 from core.settings import get_persist_model_reasoning_parts
 from core.utils.fts import build_fts_query
-from core.utils.messages import extract_role_and_text
+from core.utils.messages import extract_role_and_text, is_custom_tool_reply
 
 from .schema import DB_NAME, ensure_chat_sessions_schema
 
@@ -506,7 +504,7 @@ class ChatStore:
                         invocation = ToolHistoryInvocation(
                             tool_call_id=str(current[3] or ""),
                             tool_name=None if current[4] is None else str(current[4]),
-                            is_retry=current[2] == "retry-prompt",
+                            is_retry=bool(current[6]),
                         )
                         if current[2] == "tool-call":
                             calls.append(invocation)
@@ -587,7 +585,7 @@ class ChatStore:
                     tool_name=(
                         None if rows[cursor][4] is None else str(rows[cursor][4])
                     ),
-                    is_retry=part_kind == "retry-prompt",
+                    is_retry=bool(rows[cursor][6]),
                 )
                 if part_kind == "tool-call":
                     calls.append(invocation)
@@ -648,7 +646,12 @@ class ChatStore:
                                    AND json_extract(other_part.value, '$.tool_name') IS NOT NULL
                                )
                            )
-                       ) AS reply_only
+                       ) AS reply_only,
+                   json_extract(part.value, '$.part_kind') = 'retry-prompt'
+                       OR (
+                           json_extract(part.value, '$.part_kind') = 'tool-return'
+                           AND json_extract(part.value, '$.outcome') = 'retried'
+                       ) AS is_retry
             FROM numbered AS message,
                  json_each(message.message_json, '$.parts') AS part
             WHERE (
@@ -3160,9 +3163,7 @@ def _ordered_tool_return_ids_from_message(message: ModelMessage) -> tuple[str, .
     ids: set[str] = set()
     ordered_ids: list[str] = []
     for part in getattr(message, "parts", ()) or ():
-        if isinstance(part, ToolReturnPart | NativeToolReturnPart) or (
-            isinstance(part, RetryPromptPart) and part.tool_name is not None
-        ):
+        if isinstance(part, NativeToolReturnPart) or is_custom_tool_reply(part):
             tool_call_id = getattr(part, "tool_call_id", None)
             if tool_call_id and str(tool_call_id) not in ids:
                 ids.add(str(tool_call_id))

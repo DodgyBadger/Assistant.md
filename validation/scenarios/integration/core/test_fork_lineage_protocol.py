@@ -37,11 +37,19 @@ async def test_retry_fork_points(app: Application) -> None:
     retry = ModelRequest(
         parts=[RetryPromptPart("Retry", tool_name="probe", tool_call_id="first")]
     )
+    current_retry = ModelRequest(
+        parts=[ToolReturnPart("probe", "Retry", "first", outcome="retried")]
+    )
     wrong_retry = ModelRequest(
         parts=[RetryPromptPart("Retry", tool_name="other", tool_call_id="first")]
     )
     cases: tuple[tuple[str, list[ModelMessage], set[int]], ...] = (
         ("named-retry", [_user("Check"), call, retry, _assistant("Done")], {3}),
+        (
+            "current-retry",
+            [_user("Check"), call, current_retry, _assistant("Done")],
+            {3},
+        ),
         (
             "named-retry-new-call",
             [
@@ -108,10 +116,14 @@ async def test_retry_fork_points(app: Application) -> None:
             )
             assert response.status_code == 200, (label, response.text)
             child_id = response.json()["session"]["session_id"]
-            assert [
-                item.message
-                for item in store.get_stored_messages(child_id, vault_name, mode="raw")
-            ] == messages[: boundary + 1], label
+            child = store.get_stored_messages(child_id, vault_name, mode="raw")
+            source_prefix = raw[: boundary + 1]
+            assert [item.message_json for item in child] == [
+                item.message_json for item in source_prefix
+            ], label
+            assert [item.message for item in child] == [
+                item.message for item in source_prefix
+            ], label
         final_boundary = len(messages) - 1
         if final_boundary in expected_points:
             continue
@@ -226,6 +238,9 @@ async def test_fork_protocol_parity(app: Application) -> None:
             if analyze_tool_history(messages[: index + 1]).ok
         }
         raw = store.get_stored_messages(source_id, vault_name, mode="raw")
+        observed_integrity = analyze_tool_history([row.message for row in raw])
+        expected_integrity = analyze_tool_history(messages)
+        assert observed_integrity.to_dict() == expected_integrity.to_dict(), label
         assert canonical_assistant_fork_points(raw) == expected, label
         assert (
             store.get_canonical_fork_points_for_sequences(

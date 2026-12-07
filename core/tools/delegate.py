@@ -15,7 +15,6 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     ToolCallPart,
     ToolReturn,
     ToolReturnPart,
@@ -83,7 +82,7 @@ from core.tools.failures import (
     classify_exception,
     classify_tool_result_state,
 )
-from core.utils.messages import render_content_text
+from core.utils.messages import is_custom_tool_reply, is_tool_retry, render_content_text
 from core.web.security import sanitize_url_for_log
 
 logger = UnifiedLogger(tag="delegate-tool")
@@ -219,8 +218,8 @@ class _DelegateProgressObserver:
     def _record_finished(self, event: FunctionToolResultEvent) -> None:
         part = event.part
         call = self._active.pop(event.tool_call_id, None)
-        if isinstance(part, RetryPromptPart):
-            outcome = "invalid"
+        if is_tool_retry(part):
+            outcome = "retried"
             metadata_dict = {
                 "status": "failed",
                 "failure_kind": "tool_retry_prompt",
@@ -238,7 +237,7 @@ class _DelegateProgressObserver:
             self._counts["failed"] += 1
         else:
             self._counts["completed"] += 1
-        if outcome == "invalid":
+        if outcome in {"invalid", "retried"}:
             self._counts["invalid"] += 1
         now = monotonic()
         self._recent.append(
@@ -1134,26 +1133,30 @@ def _build_child_run_audit(messages: Sequence[ModelMessage]) -> dict[str, Any]:
                 if len(tool_calls) < DELEGATE_AUDIT_MAX_TOOL_CALLS:
                     tool_calls.append(call)
                     tool_calls_by_id[part.tool_call_id] = call
-            elif isinstance(part, ToolReturnPart):
+            elif is_custom_tool_reply(part):
                 if part.tool_call_id in all_tool_call_ids:
                     settled_tool_call_ids.add(part.tool_call_id)
                 returned_call = tool_calls_by_id.get(part.tool_call_id)
                 if returned_call is None:
                     continue
-                returned_call["outcome"] = part.outcome
+                outcome = (
+                    part.outcome if isinstance(part, ToolReturnPart) else "retried"
+                )
+                metadata = getattr(part, "metadata", None)
+                returned_call["outcome"] = outcome
                 returned_call["settled"] = True
                 returned_call["terminal_state"] = classify_tool_result_state(
-                    outcome=part.outcome,
-                    metadata=part.metadata,
+                    outcome=outcome,
+                    metadata=metadata,
                 )
                 returned_call["result"] = _compact_value(
                     part.content,
                     max_chars=DELEGATE_AUDIT_MAX_RESULT_CHARS,
                 )
-                if isinstance(part.metadata, dict):
-                    returned_call["metadata"] = _compact_mapping(part.metadata)
+                if isinstance(metadata, dict):
+                    returned_call["metadata"] = _compact_mapping(metadata)
                     returned_call["structured_state"] = bool(
-                        part.metadata.get("status") or part.metadata.get("state")
+                        metadata.get("status") or metadata.get("state")
                     )
 
     tool_error_count = sum(

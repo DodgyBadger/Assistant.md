@@ -1277,7 +1277,7 @@
     },
     {
       "path": "scenarios/integration/core/test_fork_lineage_protocol.py",
-      "sha256": "ce17bd7e6a2d844e293f6ec0dd5e9dcfdcf5eb9a3922e9a371ab5f29a3d5d052",
+      "sha256": "e7fd340a0ad02a77f72cf56ef599a21ea44832bca8af4af41a3be3908c803fc1",
       "kind": "behavioral",
       "tests": [
         "test_retry_fork_points",
@@ -2382,7 +2382,7 @@
     },
     {
       "path": "scenarios/integration/core/test_tool_history_integrity.py",
-      "sha256": "9d1870ad96e800504c26f3dc119875df7dd856df3c77560d205ce19a4a5f54fe",
+      "sha256": "086116e7d853f26ae952ddca50c904ef7f83f858bd72dcc680404d6981b610e4",
       "kind": "behavioral",
       "tests": [
         "test_authoring_history_preserves_batches_and_reports_orphans",

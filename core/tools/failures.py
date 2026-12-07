@@ -42,7 +42,7 @@ def classify_tool_result_state(
     )
     if status in {"cancelled", "interrupted"}:
         return "interrupted"
-    if normalized_outcome in {"failed", "denied"} or status in {
+    if normalized_outcome in {"failed", "denied", "retried"} or status in {
         "error",
         "failed",
         "failure",

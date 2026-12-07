@@ -7,7 +7,6 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from pydantic import TypeAdapter
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -17,7 +16,11 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-_MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
+from core.utils.messages import (
+    is_custom_tool_reply,
+    is_tool_retry,
+    validate_model_message_payload,
+)
 
 
 @dataclass(frozen=True)
@@ -260,7 +263,7 @@ def model_message_tool_invocations(
             ToolHistoryInvocation(
                 part.tool_call_id,
                 part.tool_name,
-                is_retry=isinstance(part, RetryPromptPart),
+                is_retry=is_tool_retry(part),
             )
             for part in _tool_reply_parts(message)
         ],
@@ -271,11 +274,7 @@ def model_message_is_tool_reply_only(message: ModelMessage) -> bool:
     """Return whether a request contains only custom-tool replies or retries."""
     if not isinstance(message, ModelRequest) or not message.parts:
         return False
-    return all(
-        isinstance(part, ToolReturnPart)
-        or (isinstance(part, RetryPromptPart) and part.tool_name is not None)
-        for part in message.parts
-    )
+    return all(is_custom_tool_reply(part) for part in message.parts)
 
 
 def analyze_tool_history_payloads(
@@ -286,7 +285,7 @@ def analyze_tool_history_payloads(
     issues: list[ToolHistoryIssue] = []
     for index, payload in enumerate(payloads):
         try:
-            messages.append(_MODEL_MESSAGE_ADAPTER.validate_python(payload))
+            messages.append(validate_model_message_payload(payload))
         except Exception as exc:  # noqa: BLE001
             issues.append(
                 ToolHistoryIssue(
@@ -322,12 +321,7 @@ def _tool_reply_parts(
     """Include named tool retries as replies; output retries have no invocation."""
     if not isinstance(message, ModelRequest):
         return []
-    return [
-        part
-        for part in message.parts
-        if isinstance(part, ToolReturnPart)
-        or (isinstance(part, RetryPromptPart) and part.tool_name is not None)
-    ]
+    return [part for part in message.parts if is_custom_tool_reply(part)]
 
 
 def _duplicates(values: Sequence[str]) -> list[str]:

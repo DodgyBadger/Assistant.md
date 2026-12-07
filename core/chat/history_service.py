@@ -14,7 +14,11 @@ from pydantic_ai.messages import ModelMessage
 from core.chat.chat_store import ChatStore, StoredChatMessage, StoredChatToolEvent
 from core.chat.image_storage import message_payload_with_image_bytes
 from core.runtime.image_memory import ImageMemoryLease, _current_lease
-from core.utils.messages import extract_role_and_text, run_slice
+from core.utils.messages import (
+    extract_role_and_text,
+    run_slice,
+    validate_model_message_payload,
+)
 
 _MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
 
@@ -601,7 +605,7 @@ def _dump_message_payload(
 
 def json_message_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Encode a native/Python message projection for explicit JSON inspection."""
-    message = _MODEL_MESSAGE_ADAPTER.validate_python(payload)
+    message = validate_model_message_payload(payload)
     encoded = _dump_message_payload(message)
     if encoded is None:
         raise ValueError("Unable to serialize conversation message payload")

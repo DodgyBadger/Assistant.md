@@ -10,11 +10,9 @@ from uuid import uuid4
 from pydantic_ai.messages import (
     ModelResponse,
     NativeToolReturnPart,
-    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
-    ToolReturnPart,
     UserPromptPart,
 )
 
@@ -52,7 +50,7 @@ from core.settings.store import (
     get_enabled_tools_config,
 )
 from core.tools.failures import classify_tool_result_state
-from core.utils.messages import extract_user_prompt_text
+from core.utils.messages import extract_user_prompt_text, is_custom_tool_reply
 from core.utils.tokens import estimate_token_count
 from core.vault_state.pathing import (
     resolve_configured_vault_root,
@@ -1266,8 +1264,8 @@ def _chat_session_message_info(
 ) -> ChatSessionMessageInfo:
     """Return browser-safe display data while withholding tool message contents."""
     is_tool_message = any(
-        isinstance(part, ToolCallPart | ToolReturnPart | NativeToolReturnPart)
-        or (isinstance(part, RetryPromptPart) and part.tool_name is not None)
+        isinstance(part, ToolCallPart | NativeToolReturnPart)
+        or is_custom_tool_reply(part)
         for part in message.message.parts
     )
     is_model_response = isinstance(message.message, ModelResponse)
