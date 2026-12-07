@@ -83,6 +83,7 @@ from core.tools.failures import (
     classify_exception,
     classify_tool_result_state,
 )
+from core.utils.messages import render_content_text
 from core.web.security import sanitize_url_for_log
 
 logger = UnifiedLogger(tag="delegate-tool")
@@ -1285,13 +1286,7 @@ def _collect_handoff_references(value: Any, references: list[str]) -> None:
 
 
 def _compact_value(value: Any, *, max_chars: int) -> str:
-    if isinstance(value, str):
-        text = value
-    else:
-        try:
-            text = json.dumps(value, ensure_ascii=False, sort_keys=True)
-        except (TypeError, ValueError):
-            text = str(value)
+    text = render_content_text(value)
     if len(text) <= max_chars:
         return text
     return f"{text[:max_chars]}...[truncated {len(text) - max_chars} chars]"

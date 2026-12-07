@@ -1254,7 +1254,9 @@ class ChatStore:
         """Return the number of messages for one session."""
         _validate_history_mode(mode)
         if mode == "effective":
-            return len(self.get_stored_messages(session_id, vault_name))
+            return len(
+                self.get_stored_messages(session_id, vault_name, metadata_only=True)
+            )
         conn = self._connect()
         try:
             row = conn.execute(

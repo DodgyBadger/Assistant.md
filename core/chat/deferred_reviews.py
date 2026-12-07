@@ -194,16 +194,22 @@ def get_deferred_review(
     vault_name: str,
     session_id: str,
     artifact_ref: str,
+    include_resume_messages: bool = True,
 ) -> StoredDeferredReview | None:
     """Return one deferred review request, if it belongs to the chat session."""
     ensure_chat_sessions_schema()
     conn = connect_sqlite_from_system_db(DB_NAME)
     conn.row_factory = _dict_row_factory
+    resume_column = (
+        "resume_messages_json"
+        if include_resume_messages
+        else "'[]' AS resume_messages_json"
+    )
     try:
         row = conn.execute(
-            """
+            f"""
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
-                   status, requests_json, resume_messages_json,
+                   status, requests_json, {resume_column},
                    resume_config_json, result_json, created_at, submitted_at,
                    resumed_task_id, error_json, review_context_json
             FROM chat_deferred_reviews
@@ -213,7 +219,11 @@ def get_deferred_review(
         ).fetchone()
     finally:
         conn.close()
-    return None if row is None else _review_from_row(row)
+    return (
+        None
+        if row is None
+        else _review_from_row(row, include_resume_messages=include_resume_messages)
+    )
 
 
 def get_pending_deferred_review(
@@ -395,7 +405,7 @@ def mark_deferred_review_terminal(
             history = [
                 item.message
                 for item in store.get_stored_messages(
-                    session_id, vault_name, connection=connection
+                    session_id, vault_name, connection=connection, metadata_only=True
                 )
             ]
             replies = _interrupted_review_replies(history, review)
@@ -587,6 +597,7 @@ def _review_for_tool_call(tool_call_id: str | None) -> StoredDeferredReview | No
         vault_name=str(task.metadata.get("vault") or ""),
         session_id=str(task.metadata.get("session_id") or ""),
         artifact_ref=str(reference),
+        include_resume_messages=False,
     )
     if review is None:
         raise VaultMutationRejected(
@@ -844,7 +855,7 @@ def _update_deferred_review_state(
         row = conn.execute(
             """
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
-                   status, requests_json, resume_messages_json,
+                   status, requests_json, '[]' AS resume_messages_json,
                    resume_config_json, result_json, created_at, submitted_at,
                    resumed_task_id, error_json, review_context_json
             FROM chat_deferred_reviews
@@ -852,7 +863,7 @@ def _update_deferred_review_state(
             """,
             (artifact_ref, session_id, vault_name),
         ).fetchone()
-        review = _review_from_row(row, connection=conn)
+        review = _review_from_row(row, connection=conn, include_resume_messages=False)
         if connection is None:
             conn.commit()
     finally:

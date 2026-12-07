@@ -110,6 +110,11 @@ async def test_image_ownership_survives_fork_review_and_backup(
         expected_tokens = estimate_history_tokens(store.get_history(child, vault.name))
     assert native_reads, "The observer must detect actual native hydration"
     with image_blob_reads() as view_reads:
+        assert store.get_message_count(child, vault.name) == 3
+        review_detail = app.request(
+            f"/api/vaults/{vault.name}/chat/{child}/deferred-reviews/{review.artifact_ref}"
+        )
+        assert review_detail.status_code == 200
         detail = app.request(
             f"/api/chat/sessions/{child}", params={"vault_name": vault.name}
         )

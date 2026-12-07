@@ -57,6 +57,9 @@ async def test_delegate_delivers_embedded_image_to_child_provider(
                 },
             )
             assert result.metadata["status"] == "completed"
+            audit_text = json.dumps(result.metadata["audit"])
+            if repr(image[:32])[2:-1] in audit_text.replace("\\\\", "\\"):
+                raise AssertionError("Delegate audit contains original binary data")
             jobs = await get_runtime_context().task_coordinator.list_tasks(
                 kind="delegate"
             )

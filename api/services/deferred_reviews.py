@@ -72,6 +72,7 @@ def get_chat_deferred_review(
         vault_name=vault_name,
         session_id=session_id,
         artifact_ref=artifact_ref,
+        include_resume_messages=False,
     )
     if review is None:
         raise APIException(
