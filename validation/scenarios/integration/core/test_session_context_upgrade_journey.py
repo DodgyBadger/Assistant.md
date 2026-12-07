@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from pydantic_ai import BinaryContent
+from pydantic_ai.messages import ModelRequest, UserPromptPart
 
 from validation.support.application import Application
+from validation.support.memory.image_storage_reads import image_blob_reads
 from validation.support.memory.map_author_transport import map_author
 from validation.support.memory.session_map_author_http import configure_author
 from validation.support.memory.session_map_journey_inputs import (
@@ -60,6 +65,12 @@ async def test_recovery_card_history_upgrades_to_session_map(app: Application) -
                 for index in range(10)
             ]
         )
+        image = BinaryContent.from_path(
+            Path("validation/fixtures/files/test_image.jpg")
+        )
+        raw[0] = ModelRequest(
+            parts=[UserPromptPart(content=[raw[0].parts[0].content, image])]
+        )
         seed_session(store, session, vault.name, raw[:6])
         add_recovery_checkpoint(store, session, vault.name, "recovery-one", 5)
         store.add_messages(session, vault.name, raw[6:12])
@@ -78,17 +89,20 @@ async def test_recovery_card_history_upgrades_to_session_map(app: Application) -
             sessions[session]["can_upgrade_to_v2"],
         ) == ("recovery_card", True)
         checkpoint = app.events.checkpoint()
-        response = await app.request_async(
-            f"/api/chat/sessions/{session}/upgrade-context-strategy",
-            "POST",
-            {"vault_name": vault.name},
-        )
-        assert response.status_code == 202
-        task_id = response.json()["task"]["task_id"]
-        assert (
-            app.request(f"/api/chat/sessions/{session}/active-task").status_code == 404
-        )
-        task = await app.wait_task(task_id)
+        with image_blob_reads() as upgrade_reads:
+            response = await app.request_async(
+                f"/api/chat/sessions/{session}/upgrade-context-strategy",
+                "POST",
+                {"vault_name": vault.name},
+            )
+            assert response.status_code == 202
+            task_id = response.json()["task"]["task_id"]
+            assert (
+                app.request(f"/api/chat/sessions/{session}/active-task").status_code
+                == 404
+            )
+            task = await app.wait_task(task_id)
+        assert not upgrade_reads, "Text-only upgrade should use image metadata"
         assert task["status"] == "completed"
         assert len(server.payloads) >= 2
         latest = store.get_latest_context_checkpoint(session, vault.name)

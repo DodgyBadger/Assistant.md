@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -156,7 +156,7 @@ def create_deferred_review(
         row = conn.execute(
             """
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
-                   status, requests_json, resume_messages_json,
+                   status, requests_json, '[]' AS resume_messages_json,
                    resume_config_json, result_json, created_at, submitted_at,
                    resumed_task_id, error_json, review_context_json
             FROM chat_deferred_reviews
@@ -164,7 +164,10 @@ def create_deferred_review(
             """,
             (artifact_ref,),
         ).fetchone()
-        review = _review_from_row(row, connection=conn)
+        review = replace(
+            _review_from_row(row, include_resume_messages=False),
+            resume_messages=list(resume_messages),
+        )
         if owns_connection:
             conn.commit()
     finally:
@@ -211,6 +214,7 @@ def get_deferred_review(
         else "'[]' AS resume_messages_json"
     )
     try:
+        conn.execute("BEGIN")
         row = conn.execute(
             f"""
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
@@ -222,13 +226,15 @@ def get_deferred_review(
             """,
             (artifact_ref, session_id, vault_name),
         ).fetchone()
+        return (
+            None
+            if row is None
+            else _review_from_row(
+                row, connection=conn, include_resume_messages=include_resume_messages
+            )
+        )
     finally:
         conn.close()
-    return (
-        None
-        if row is None
-        else _review_from_row(row, include_resume_messages=include_resume_messages)
-    )
 
 
 def deferred_review_image_bytes(
@@ -237,6 +243,7 @@ def deferred_review_image_bytes(
     """Count owned resume image occurrences without opening converted originals."""
     conn = connect_sqlite_from_system_db(DB_NAME)
     try:
+        conn.execute("BEGIN")
         row = conn.execute(
             "SELECT resume_messages_json FROM chat_deferred_reviews WHERE vault_name=? AND session_id=? AND artifact_ref=? AND status='resuming'",
             (vault_name, session_id, artifact_ref),
@@ -271,6 +278,7 @@ def get_pending_deferred_review(
         else "'[]' AS resume_messages_json"
     )
     try:
+        conn.execute("BEGIN")
         row = conn.execute(
             f"""
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
@@ -284,13 +292,15 @@ def get_pending_deferred_review(
             """,
             (session_id, vault_name),
         ).fetchone()
+        return (
+            None
+            if row is None
+            else _review_from_row(
+                row, connection=conn, include_resume_messages=include_resume_messages
+            )
+        )
     finally:
         conn.close()
-    return (
-        None
-        if row is None
-        else _review_from_row(row, include_resume_messages=include_resume_messages)
-    )
 
 
 def mark_deferred_review_submitted(
@@ -931,14 +941,8 @@ def _review_from_row(
     connection: sqlite3.Connection | None = None,
     include_resume_messages: bool = True,
 ) -> StoredDeferredReview:
-    if connection is None:
-        conn = connect_sqlite_from_system_db(DB_NAME)
-        try:
-            return _review_from_row(
-                row, connection=conn, include_resume_messages=include_resume_messages
-            )
-        finally:
-            conn.close()
+    if include_resume_messages and connection is None:
+        raise RuntimeError("Review hydration requires the owning read snapshot")
     try:
         requests = _DEFERRED_TOOL_REQUESTS_ADAPTER.validate_json(row["requests_json"])
         resume_messages = (
@@ -952,7 +956,7 @@ def _review_from_row(
                 ),
                 row["resume_messages_json"],
             )
-            if include_resume_messages
+            if include_resume_messages and connection is not None
             else []
         )
         resume_config = _loads_resume_config(row.get("resume_config_json"))

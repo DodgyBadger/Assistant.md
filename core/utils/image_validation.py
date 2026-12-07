@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from io import BytesIO
 from mimetypes import guess_type
 from os import fstat
@@ -11,11 +12,13 @@ from typing import BinaryIO
 from PIL import Image
 from pydantic_ai import BinaryContent
 
-from core.runtime.image_memory import synchronous_image_work
+from core.runtime.image_memory import ImageMemoryCapacityError, synchronous_image_work
 
 # Restrict decoding to supported raster formats; do not activate document or
 # external-program loaders for a mislabeled image.
 _RASTER_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")
+_HEADER_PROBE_BYTES = 256 * 1024
+_IMAGE_PIXEL_BYTES = 8
 
 
 class ImageFileTooLargeError(ValueError):
@@ -32,20 +35,26 @@ class ImageFileTooLargeError(ValueError):
 
 
 def read_image_file(
-    path: Path, *, maximum_bytes: int, already_reserved: bool = False
+    path: Path, *, maximum_bytes: int, expected_size: int | None = None
 ) -> bytes:
     """Bound the read itself, including a file growing after its size check."""
     with path.open("rb") as source:
         size = fstat(source.fileno()).st_size
         if maximum_bytes > 0 and size > maximum_bytes:
             raise ImageFileTooLargeError(path, size, maximum_bytes)
+        if expected_size is not None and size != expected_size:
+            raise ValueError(
+                f"Image file '{path.name}' changed while preparing the request. Retry the operation."
+            )
         decoded = estimate_image_decode_bytes(source)
         with synchronous_image_work(
-            size, decoded_bytes=decoded, add_originals=not already_reserved
+            size, decoded_bytes=decoded, add_originals=expected_size is None
         ):
-            data = source.read(maximum_bytes + 1 if maximum_bytes > 0 else -1)
-    if maximum_bytes > 0 and len(data) > maximum_bytes:
-        raise ImageFileTooLargeError(path, len(data), maximum_bytes)
+            data = source.read(size + 1)
+            if len(data) != size:
+                raise ValueError(
+                    f"Image file '{path.name}' changed while being read. Retry the operation."
+                )
     return data
 
 
@@ -53,7 +62,7 @@ def read_image_content(
     image_path: Path,
     *,
     maximum_bytes: int | None = None,
-    already_reserved: bool = False,
+    expected_size: int | None = None,
 ) -> BinaryContent:
     """Apply the shared source bound before constructing native image content."""
     if maximum_bytes is None:
@@ -66,7 +75,7 @@ def read_image_content(
             data=read_image_file(
                 image_path,
                 maximum_bytes=maximum_bytes,
-                already_reserved=already_reserved,
+                expected_size=expected_size,
             ),
             media_type=media_type or "application/octet-stream",
         )
@@ -75,21 +84,69 @@ def read_image_content(
 
 def estimate_image_decode_bytes(source: bytes | Path | BinaryIO) -> int:
     """Read headers only; allow two four-byte pixel surfaces during processing."""
-    position = None if isinstance(source, bytes | Path) else source.tell()
-    try:
-        with Image.open(
-            BytesIO(source) if isinstance(source, bytes) else source,
-            formats=_RASTER_FORMATS,
-        ) as image:
-            limit = Image.MAX_IMAGE_PIXELS
-            if limit is not None and image.width * image.height > limit:
-                return 0  # Validation reports unsafe images without decoding them.
-            return image.width * image.height * 8
-    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+    dimensions = _read_image_header(source)
+    if dimensions is None:
         return 0
+    pixels = dimensions[0] * dimensions[1]
+    limit = Image.MAX_IMAGE_PIXELS
+    # Validation rejects unsafe images separately, before allocating their pixels.
+    return 0 if limit is not None and pixels > limit else pixels * _IMAGE_PIXEL_BYTES
+
+
+def _read_image_header(source: bytes | Path | BinaryIO) -> tuple[int, int] | None:
+    """Estimate dimensions without invoking full-file or allocating image decoders."""
+    try:
+        if isinstance(source, bytes):
+            with BytesIO(source) as stream:
+                return _stream_image_dimensions(stream)
+        if isinstance(source, Path):
+            with source.open("rb") as stream:
+                return _stream_image_dimensions(stream)
+        return _stream_image_dimensions(source)
+    except (OSError, ValueError, SyntaxError, EOFError, Image.DecompressionBombError):
+        return None
+
+
+def _stream_image_dimensions(stream: BinaryIO) -> tuple[int, int] | None:
+    position = stream.tell()
+    try:
+        stream.seek(0)
+        prefix = stream.read(30)
+        if prefix.startswith(b"RIFF") and prefix[8:12] == b"WEBP":
+            # Pillow's WebP open creates a decoder and reads the whole source.
+            return _webp_dimensions(prefix)
+        if prefix.startswith(b"\x89PNG\r\n\x1a\n"):
+            # Parsing PNG metadata can inflate compressed chunks before load().
+            if len(prefix) >= 24 and prefix[12:16] == b"IHDR":
+                return int.from_bytes(prefix[16:20], "big"), int.from_bytes(
+                    prefix[20:24], "big"
+                )
+            return None
+        with Image.open(
+            BytesIO(prefix + stream.read(_HEADER_PROBE_BYTES - len(prefix))),
+            formats=("JPEG", "GIF", "BMP", "TIFF"),
+        ) as image:
+            return image.size
     finally:
-        if position is not None and not isinstance(source, bytes | Path):
-            source.seek(position)
+        stream.seek(position)
+
+
+def _webp_dimensions(prefix: bytes) -> tuple[int, int] | None:
+    chunk = prefix[12:16]
+    if chunk == b"VP8X" and len(prefix) >= 30:
+        return (
+            int.from_bytes(prefix[24:27], "little") + 1,
+            int.from_bytes(prefix[27:30], "little") + 1,
+        )
+    if chunk == b"VP8 " and len(prefix) >= 30 and prefix[23:26] == b"\x9d\x01\x2a":
+        return (
+            int.from_bytes(prefix[26:28], "little") & 0x3FFF,
+            int.from_bytes(prefix[28:30], "little") & 0x3FFF,
+        )
+    if chunk == b"VP8L" and len(prefix) >= 25 and prefix[20] == 0x2F:
+        width_height = int.from_bytes(prefix[21:25], "little")
+        return (width_height & 0x3FFF) + 1, ((width_height >> 14) & 0x3FFF) + 1
+    return None
 
 
 class InvalidImageError(ValueError):
@@ -104,9 +161,13 @@ class InvalidImageError(ValueError):
 
 def validate_image_bytes(data: bytes, *, source: str) -> None:
     """Check structure and decode pixels, preserving the original encoded bytes."""
-    with synchronous_image_work(
-        len(data), decoded_bytes=estimate_image_decode_bytes(data)
+    estimated = estimate_image_decode_bytes(data)
+    with (
+        synchronous_image_work(len(data), decoded_bytes=estimated) as lease,
+        ExitStack() as decode,
     ):
+        if lease is not None:
+            decode.enter_context(lease.decoding(estimated))
         try:
             with Image.open(BytesIO(data), formats=_RASTER_FORMATS) as image:
                 # Refuse the warning range too, before allocating decoded pixels.
@@ -114,11 +175,23 @@ def validate_image_bytes(data: bytes, *, source: str) -> None:
                 limit = Image.MAX_IMAGE_PIXELS
                 if limit is not None and image.width * image.height > limit:
                     raise ValueError("Image exceeds the decoder pixel limit")
+                if lease is not None:
+                    decode.enter_context(
+                        lease.decoding(
+                            max(
+                                0,
+                                image.width * image.height * _IMAGE_PIXEL_BYTES
+                                - estimated,
+                            )
+                        )
+                    )
                 image.verify()
             # verify() alone does not decode JPEG scan data. Reopen the same bytes
             # and force decoding so truncated files cannot reach the provider.
             with Image.open(BytesIO(data), formats=_RASTER_FORMATS) as image:
                 image.load()
+        except ImageMemoryCapacityError:
+            raise
         except (
             OSError,
             ValueError,
@@ -131,14 +204,4 @@ def validate_image_bytes(data: bytes, *, source: str) -> None:
 
 def read_image_dimensions(data: bytes) -> tuple[int, int] | None:
     """Read headers without decoding pixels; tolerate unreadable historical files."""
-    try:
-        with Image.open(BytesIO(data), formats=_RASTER_FORMATS) as image:
-            return image.size
-    except (
-        OSError,
-        ValueError,
-        SyntaxError,
-        EOFError,
-        Image.DecompressionBombError,
-    ):
-        return None
+    return _read_image_header(data)

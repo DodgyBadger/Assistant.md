@@ -46,6 +46,7 @@ from .compaction import (
     SteppedHistoryEvictionPlan,
     chat_session_history_lock,
     plan_session_map_reduction,
+    stored_history_token_estimator,
 )
 
 SessionContextStrategy = Literal[
@@ -337,7 +338,9 @@ async def _run_session_context_strategy_upgrade(
             history_revision = store.get_session_history_revision(
                 session_id, vault_name
             )
-            raw_messages = store.get_stored_messages(session_id, vault_name, mode="raw")
+            raw_messages = store.get_stored_messages(
+                session_id, vault_name, mode="raw", metadata_only=True
+            )
             plan = _plan_upgrade_eviction(
                 raw_messages=raw_messages,
                 history_revision=history_revision,
@@ -430,9 +433,7 @@ async def _run_session_context_strategy_upgrade(
                 )
             if authored is None:  # pragma: no cover - evidence is required
                 raise RuntimeError("Context-strategy upgrade produced no authored map")
-            effective_before = (
-                store.get_history(session_id, vault_name, mode="effective") or []
-            )
+            message_count_before = store.get_message_count(session_id, vault_name)
             committed = commit_session_map_context_checkpoint(
                 store=store,
                 session_id=session_id,
@@ -441,7 +442,7 @@ async def _run_session_context_strategy_upgrade(
                 previous_map=SessionMapDraft(),
                 new_evidence=evidence,
                 expected_history_revision=history_revision,
-                message_count_before=len(effective_before),
+                message_count_before=message_count_before,
                 source="context_strategy_upgrade",
                 authoring_task_id=authored.task_id,
                 authoring_prompt_version=authored.prompt_contract_version,
@@ -543,6 +544,7 @@ def _plan_upgrade_eviction(
         minimum_retained_groups=minimum_retained_groups,
         history_revision=history_revision,
         force=True,
+        estimate_tokens=stored_history_token_estimator(raw_messages),
     )
     if plan.status != "planned" or plan.eviction_end_index <= 0:
         raise SessionContextStrategyUpgradeUnavailable(f"upgrade_plan_{plan.reason}")

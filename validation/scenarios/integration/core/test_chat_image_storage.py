@@ -98,13 +98,17 @@ async def test_image_ownership_survives_fork_review_and_backup(
     assert [
         row.fork_sequence_index for row in store.get_stored_messages(source, vault.name)
     ] == [None, 2, 3]
-    store.fork_session(
-        source_session_id=source,
-        new_session_id=child,
-        vault_name=vault.name,
-        through_sequence_index=3,
-        title="Image fork",
-    )
+    with image_blob_reads() as fork_reads:
+        store.fork_session(
+            source_session_id=source,
+            new_session_id=child,
+            vault_name=vault.name,
+            through_sequence_index=3,
+            title="Image fork",
+        )
+    assert (
+        not fork_reads
+    ), "Fork should copy stored image ownership without reading original bytes"
     review = create_deferred_review(
         vault_name=vault.name,
         session_id=child,

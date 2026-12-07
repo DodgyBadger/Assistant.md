@@ -315,3 +315,32 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         assert admitted_pixels["task"]["status"] == "completed"
         assert list(image_payloads(server.requests[-1])) == [original]
         assert pixel_path.read_bytes() == original
+
+        for key, value in (
+            ("compaction_type", "auto"),
+            ("compaction_retained_turns", "1"),
+            ("compaction_high_watermark_tokens", "1"),
+            ("compaction_author_model", "session-ops-model"),
+        ):
+            assert (
+                app.request(
+                    f"/api/system/settings/general/{key}", "PUT", {"value": value}
+                ).status_code
+                == 200
+            )
+        before_compaction = len(server.requests)
+        continued = await chat_turn(
+            app,
+            {
+                "vault_name": vault.name,
+                "session_id": "pixel-admitted",
+                "model": "session-ops-model",
+                "prompt": "Continue from the previous turn.",
+            },
+        )
+        assert continued["task"]["status"] == "completed"
+        assert len(server.requests) == before_compaction + 1, (
+            "Automatic compaction sent an author request while its parent held "
+            "the only image workload the allowance could fit"
+        )
+        assert store.get_latest_context_checkpoint("pixel-admitted", vault.name) is None

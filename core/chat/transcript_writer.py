@@ -7,9 +7,10 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
 
 from core.constants import ASSISTANTMD_ROOT_DIR, CHAT_SESSIONS_DIR
+from core.utils.messages import extract_user_prompt_text
 
 from .chat_store import ChatStore, StoredChatMessage, StoredChatSession
 
@@ -38,11 +39,9 @@ def export_chat_transcript(
 
     sessions_dir = _resolve_sessions_dir(vault_path=vault_path)
     history_file = _build_history_file(sessions_dir=sessions_dir, session=session)
-    _remove_prior_transcript_variants(
-        sessions_dir=sessions_dir, session_id=session.session_id
+    messages = store.get_stored_messages(
+        session_id=session_id, vault_name=vault_name, metadata_only=True
     )
-
-    messages = store.get_stored_messages(session_id=session_id, vault_name=vault_name)
     lines = [
         *_build_frontmatter(session=session),
         f"Chat Session: {_build_session_export_stem(session)}",
@@ -53,6 +52,9 @@ def export_chat_transcript(
         if rendered:
             lines.extend(rendered)
 
+    _remove_prior_transcript_variants(
+        sessions_dir=sessions_dir, session_id=session.session_id
+    )
     history_file.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     return ExportedTranscript(path=str(history_file), filename=history_file.name)
 
@@ -86,17 +88,7 @@ def _extract_transcript_role_and_text(message: StoredChatMessage) -> tuple[str, 
     visible_parts: list[str] = []
 
     if isinstance(message.message, ModelRequest):
-        for part in parts:
-            if isinstance(part, UserPromptPart):
-                content = getattr(part, "content", None)
-                if isinstance(content, str):
-                    visible_parts.append(content)
-        return (
-            "user",
-            "\n".join(
-                part.rstrip() for part in visible_parts if part and part.rstrip()
-            ).strip(),
-        )
+        return "user", extract_user_prompt_text(message.message) or ""
 
     if isinstance(message.message, ModelResponse):
         for part in parts:

@@ -44,6 +44,7 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
     )
     reused = BinaryContent(data=original + b"reused", media_type="image/jpeg")
     protected = BinaryContent(data=original + b"pending", media_type="image/jpeg")
+    literal_notice = "The file contains the literal text [IMAGE REMOVED]."
     for session, image in (("old", old), ("reuse-old", reused), ("pending", protected)):
         store.ensure_session(session, vault.name, owner_principal_id="local-user")
         store.add_messages(
@@ -61,7 +62,12 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
                             tool_name="file_read",
                             args={"path": "original.jpg"},
                             tool_call_id="read-original",
-                        )
+                        ),
+                        ToolCallPart(
+                            tool_name="file_read",
+                            args={"path": "notes.md"},
+                            tool_call_id="read-text",
+                        ),
                     ]
                 ),
                 ModelRequest(
@@ -69,8 +75,17 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
                         ToolReturnPart(
                             tool_name="file_read",
                             tool_call_id="read-original",
-                            content=["File outcome.", image],
-                        )
+                            content=(
+                                ["File outcome.", image, old]
+                                if session == "reuse-old"
+                                else ["File outcome.", image]
+                            ),
+                        ),
+                        ToolReturnPart(
+                            tool_name="file_read",
+                            tool_call_id="read-text",
+                            content=literal_notice,
+                        ),
                     ]
                 ),
                 ModelResponse(parts=[TextPart(content="Reviewed.")]),
@@ -93,6 +108,17 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
             event_type="result",
             result_text="File outcome.",
             result_metadata={"status": "completed"},
+        )
+    for event_type in ("call", "result"):
+        store.add_tool_event(
+            session_id="old",
+            vault_name=vault.name,
+            tool_call_id="read-text",
+            tool_name="file_read",
+            event_type=event_type,
+            args={"path": "notes.md"} if event_type == "call" else None,
+            result_text=literal_notice if event_type == "result" else None,
+            result_metadata={"status": "completed"} if event_type == "result" else None,
         )
     with store.transaction() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -220,6 +246,21 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
         assert tool.status_code == 200, tool.text
         assert tool.json()["result_metadata"]["image_availability"] == "removed"
         assert "[IMAGE REMOVED]" in tool.json()["result_text"]
+
+    unrelated_tool = app.request(
+        "/api/chat/sessions/old/tools/read-text", params={"vault_name": vault.name}
+    ).json()
+    assert unrelated_tool["result_text"] == literal_notice
+    assert "image_availability" not in unrelated_tool["result_metadata"]
+
+    mixed_tool = app.request(
+        "/api/chat/sessions/reuse-old/tools/read-original",
+        params={"vault_name": vault.name},
+    ).json()
+    assert mixed_tool["result_metadata"]["image_availability"] == "partially_removed"
+    mixed_content = store.get_history("reuse-old", vault.name)[2].parts[0].content
+    assert mixed_content[1].data == reused.data
+    assert "[IMAGE REMOVED]" in mixed_content[2]
 
     completed = get_deferred_review(
         vault_name=vault.name, session_id="old", artifact_ref=reviews[0].artifact_ref

@@ -442,21 +442,35 @@ IMAGE_REMOVED_NOTICE = (
 )
 
 
+@dataclass(frozen=True)
+class ExpiredImageReferences:
+    encoded: str
+    occurrences: int
+    digests: set[str]
+    changed_parts: set[tuple[int, int]]
+
+
 def expire_image_references(
     encoded: str, digests: set[str], *, removed_at: str
-) -> tuple[str, int, set[str]]:
+) -> ExpiredImageReferences:
     """Replace owned image occurrences with durable notices without reading originals."""
     if _MANIFEST not in encoded:
-        return encoded, 0, set()
+        return ExpiredImageReferences(encoded, 0, set(), set())
     parsed = json.loads(encoded)
     payloads = parsed if isinstance(parsed, list) else [parsed]
     removed = 0
     removed_digests: set[str] = set()
-    for payload in payloads:
+    changed_parts: set[tuple[int, int]] = set()
+    for message_index, payload in enumerate(payloads):
         if not isinstance(payload, dict) or _MANIFEST not in payload:
             continue
         manifest = payload[_MANIFEST]
-        if manifest.get("version") != 1 or not isinstance(manifest.get("images"), list):
+        if (
+            not isinstance(manifest, dict)
+            or type(manifest.get("version")) is not int
+            or manifest["version"] != 1
+            or not isinstance(manifest.get("images"), list)
+        ):
             raise ImageStorageError("Invalid image manifest during cleanup")
         retained = []
         tombstones = list(manifest.get("removed_images", []))
@@ -480,11 +494,13 @@ def expire_image_references(
             tombstones.append({**entry, "removed_at": removed_at})
             removed += 1
             removed_digests.add(entry["digest"])
+            changed_parts.add((message_index, entry["part"]))
         manifest["images"] = retained
         if tombstones:
             manifest["removed_images"] = tombstones
-    return (
-        (to_json(parsed).decode(), removed, removed_digests)
-        if removed
-        else (encoded, 0, set())
+    return ExpiredImageReferences(
+        to_json(parsed).decode() if removed else encoded,
+        removed,
+        removed_digests,
+        changed_parts,
     )

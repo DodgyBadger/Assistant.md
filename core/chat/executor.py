@@ -856,6 +856,7 @@ def _resolve_image_prompt(
     image_uploads: list[UploadedImageAttachment] | None,
     vault_path: str,
     image_memory_lease: ImageMemoryLease,
+    admitted_path_sizes: dict[Path, int],
 ) -> tuple[PromptInput, str, int]:
     """Build prompt payload and history-safe text from optional image attachments."""
     history_text = (
@@ -891,8 +892,15 @@ def _resolve_image_prompt(
             continue
         seen_paths.add(resolved_key)
 
+        expected_size = admitted_path_sizes.get(resolved_path)
+        if expected_size is None:
+            raise ValueError(
+                f"Image path '{candidate}' changed while preparing the request. Retry the operation."
+            )
         try:
-            file_content = read_image_content(resolved_path, already_reserved=True)
+            file_content = read_image_content(
+                resolved_path, expected_size=expected_size
+            )
         except ImageFileTooLargeError as exc:
             _check_image_size(candidate, exc.size_bytes)
             raise
@@ -974,7 +982,7 @@ async def _reserve_chat_image_memory(
     image_paths: list[str] | None,
     image_uploads: list[UploadedImageAttachment] | None,
     message_history_override: list[ModelMessage] | None,
-) -> ImageMemoryLease:
+) -> tuple[ImageMemoryLease, dict[Path, int]]:
     if message_history_override is None:
         original_bytes = sum(
             row.image_bytes
@@ -986,7 +994,7 @@ async def _reserve_chat_image_memory(
         original_bytes = history_image_bytes(message_history_override)
     decoded_bytes = 0
     root = Path(vault_path).resolve()
-    seen: set[Path] = set()
+    path_sizes: dict[Path, int] = {}
     for value in image_paths or []:
         if not value.strip():
             continue
@@ -995,19 +1003,20 @@ async def _reserve_chat_image_memory(
             raise ValueError("An attached image path is outside the vault")
         if not candidate.is_file():
             raise ValueError(f"Image file not found: {value}")
-        if candidate not in seen:
+        if candidate not in path_sizes:
             size = candidate.stat().st_size
             _check_image_size(value, size)
             original_bytes += size
             decoded_bytes = max(decoded_bytes, estimate_image_decode_bytes(candidate))
-            seen.add(candidate)
+            path_sizes[candidate] = size
     for upload in image_uploads or []:
         _check_image_size(upload.display_name, upload.size_bytes)
         original_bytes += upload.size_bytes
         decoded_bytes = max(decoded_bytes, upload.decoded_bytes)
-    return await get_runtime_context().image_memory.acquire(
+    lease = await get_runtime_context().image_memory.acquire(
         original_bytes, decoded_bytes=decoded_bytes
     )
+    return lease, path_sizes
 
 
 async def _prepare_chat_execution(
@@ -1029,14 +1038,17 @@ async def _prepare_chat_execution(
     """Perform chat preflight before either sync or streaming execution begins."""
     model = resolve_chat_model_alias(model, session_id=session_id)
     _validate_image_capability(model, image_paths, image_uploads)
-    lease = image_memory_lease or await _reserve_chat_image_memory(
-        session_id=session_id,
-        vault_name=vault_name,
-        vault_path=vault_path,
-        image_paths=image_paths,
-        image_uploads=image_uploads,
-        message_history_override=message_history_override,
-    )
+    if image_memory_lease is None:
+        lease, admitted_path_sizes = await _reserve_chat_image_memory(
+            session_id=session_id,
+            vault_name=vault_name,
+            vault_path=vault_path,
+            image_paths=image_paths,
+            image_uploads=image_uploads,
+            message_history_override=message_history_override,
+        )
+    else:
+        lease, admitted_path_sizes = image_memory_lease, {}
     try:
         if lease.original_bytes:
             _validate_image_capability(model, None, None, retained_image_count=1)
@@ -1061,6 +1073,7 @@ async def _prepare_chat_execution(
                     image_uploads=image_uploads,
                     vault_path=vault_path,
                     image_memory_lease=lease,
+                    admitted_path_sizes=admitted_path_sizes,
                 )
             )
         close_image_uploads(image_uploads)
@@ -1102,11 +1115,29 @@ async def _prepare_chat_execution(
             ):
                 agent.instructions(lambda: unavailable_note)
 
-            base_message_history = (
-                message_history_override
-                if message_history_override is not None
-                else _CHAT_STORE.get_history(session_id, vault_name)
-            )
+            base_message_history = message_history_override
+            if base_message_history is None:
+                # Tool setup can await external services. Pin one SQLite snapshot
+                # for the final estimate and native read after that setup.
+                with _CHAT_STORE.transaction() as connection:
+                    connection.execute("BEGIN")
+                    rows = _CHAT_STORE.get_stored_messages(
+                        session_id,
+                        vault_name,
+                        connection=connection,
+                        metadata_only=True,
+                    )
+                    required = sum(row.image_bytes for row in rows) + sum(
+                        len(image.data) for image in _prompt_images(user_prompt)
+                    )
+                    if required:
+                        _validate_image_capability(
+                            model, None, None, retained_image_count=1
+                        )
+                    lease.ensure(required)
+                    base_message_history = _CHAT_STORE.get_history(
+                        session_id, vault_name, connection=connection
+                    )
             message_history = _with_failure_recovery_context(
                 base_message_history,
                 session_id=session_id,

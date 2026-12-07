@@ -576,7 +576,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_history_compaction.py",
-      "sha256": "2e0b5de3bf510e0f3c79d31621c608edc91459d8e63bfce54271986398d4360d",
+      "sha256": "7c5d6d0433ba411f8f37eb5993fd0e91eb68abddc1c4523ed9e22e73728bc9ca",
       "kind": "behavioral",
       "tests": [
         "test_manual_compaction_and_fork_preserve_history",
@@ -1533,7 +1533,7 @@
     },
     {
       "path": "scenarios/integration/core/test_manual_session_map_compaction_journey.py",
-      "sha256": "2daf80793a0e5a43ed4198843306015e675684882769963a789c1f0ca11aab26",
+      "sha256": "92ef82d4ed4331fdad32b0f7d244d1ad726dbfaa73a6a05dcd6fd91fae66bd82",
       "kind": "behavioral",
       "tests": [
         "test_manual_map_compaction_pins_strategy_and_records_governed_tasks"
@@ -1923,7 +1923,7 @@
     },
     {
       "path": "scenarios/integration/core/test_session_context_upgrade_journey.py",
-      "sha256": "9ea1ae15a6df6fd298a400cdd23586aec8693dc6e031ed36280bc991d473f050",
+      "sha256": "f7b258ae2ba80e1ec7ce9eaf9f6f97602bccaa313edf3a0c6493f0cc2903be70",
       "kind": "behavioral",
       "tests": [
         "test_recovery_card_history_upgrades_to_session_map"
@@ -3783,7 +3783,7 @@
     {
       "path": "scenarios/integration/core/test_chat_image_storage.py",
       "kind": "behavioral",
-      "sha256": "ffa0272a6264f948203810e5d3be2d699cfa13548244541c82b11be7b9c2ee39",
+      "sha256": "8158468cbc2168ff1323d7ee8ccc536405c6802c1058b830dc622b7a3928e11e",
       "tests": [
         "test_image_ownership_survives_fork_review_and_backup"
       ]
@@ -3796,14 +3796,14 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "4f72f89f5169b06ba4dceedae1efe1078007b8cbe89414da4e8a006325314ba5",
+      "sha256": "f217aec61bacb2a5f1919f9776e77d99fc979a4c90324eed62c640ab35b91ff6",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
       ]
     },
     {
       "path": "scenarios/integration/core/test_chat_image_trim.py",
-      "sha256": "5bb3c0bcfb0256e6c62a2a6b5f9741d8e251a1b9d09ff50d9d1804d270ce018f",
+      "sha256": "27bc69737b16e2739ae8c0a2bcea7e55d539fc111d241d6688d7279f16c2bd4f",
       "kind": "behavioral",
       "tests": [
         "test_image_trim_preserves_history_shared_owners_and_reclaims_disk"

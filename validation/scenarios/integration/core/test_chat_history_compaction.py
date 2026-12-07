@@ -96,6 +96,18 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
                 ),
                 result_metadata={"status": "completed"} if kind == "result" else None,
             )
+        from validation.support.memory.image_storage_reads import image_blob_reads
+
+        with image_blob_reads() as export_reads:
+            exported = app.request(
+                f"/api/chat/sessions/{session}/export",
+                "POST",
+                {"vault_name": vault.name},
+            )
+        assert exported.status_code == 200
+        transcript = vault / "AssistantMD/Chat_Sessions" / exported.json()["filename"]
+        assert "First user decision." in transcript.read_text()
+        assert not export_reads
         status = app.request(
             f"/api/chat/sessions/{session}/compaction-status",
             params={"vault_name": vault.name},
@@ -106,14 +118,18 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
             and status.json()["recommended"] is True
         )
         assert "export_recommended" not in status.json()
-        response = await app.request_async(
-            f"/api/chat/sessions/{session}/compact",
-            method="POST",
-            data={
-                "vault_name": vault.name,
-                "focus": "Keep decisions and tool outcomes.",
-            },
-        )
+        with image_blob_reads() as compaction_reads:
+            response = await app.request_async(
+                f"/api/chat/sessions/{session}/compact",
+                method="POST",
+                data={
+                    "vault_name": vault.name,
+                    "focus": "Keep decisions and tool outcomes.",
+                },
+            )
+        assert (
+            len(compaction_reads) == 1
+        ), "Compaction should hydrate each distinct retained original once"
         assert response.status_code == 200, response.text
         result = response.json()
         assert (

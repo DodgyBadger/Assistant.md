@@ -82,12 +82,33 @@ class ImageMemoryLease:
     reserved_bytes: int
     active: bool = True
     decoded_bytes: int = 0
+    _active_decode_bytes: int = 0
     _holds: int = 0
     _closing: bool = False
 
-    def ensure(self, original_bytes: int, *, decoded_bytes: int = 0) -> None:
+    def ensure(
+        self,
+        original_bytes: int,
+        *,
+        decoded_bytes: int = 0,
+        add_originals: bool = False,
+    ) -> None:
         """Grow without waiting while existing images remain held by this run."""
-        self.budget.grow(self, original_bytes, decoded_bytes=decoded_bytes)
+        self.budget.grow(
+            self,
+            original_bytes,
+            decoded_bytes=decoded_bytes,
+            add_originals=add_originals,
+        )
+
+    @contextmanager
+    def decoding(self, decoded_bytes: int) -> Iterator[None]:
+        """Account for overlapping decoders using the same model lease."""
+        self.budget.change_active_decode(self, decoded_bytes)
+        try:
+            yield
+        finally:
+            self.budget.change_active_decode(self, -decoded_bytes)
 
     def close(self) -> None:
         self.budget.release(self)
@@ -177,7 +198,7 @@ class ImageMemoryBudget:
         required = _working_bytes(original_bytes, decoded_bytes)
         with self._lock:
             capacity = self._limit()
-            if (
+            if required and (
                 self._maintenance
                 or required > capacity
                 or self._used + required > capacity
@@ -195,19 +216,41 @@ class ImageMemoryBudget:
             )
 
     def grow(
-        self, lease: ImageMemoryLease, original_bytes: int, *, decoded_bytes: int = 0
+        self,
+        lease: ImageMemoryLease,
+        original_bytes: int,
+        *,
+        decoded_bytes: int = 0,
+        add_originals: bool = False,
     ) -> None:
         if original_bytes < 0 or decoded_bytes < 0:
             raise ValueError("Image bytes cannot be negative")
         with self._lock:
-            if not lease.active:
-                raise RuntimeError("Image memory reservation is closed")
-            originals = max(original_bytes, lease.original_bytes)
+            originals = (
+                lease.original_bytes + original_bytes
+                if add_originals
+                else max(original_bytes, lease.original_bytes)
+            )
             decoded = max(decoded_bytes, lease.decoded_bytes)
-            required = _working_bytes(originals, decoded)
-            increase = required - lease.reserved_bytes
-            if increase <= 0:
-                return
+            self._resize_locked(lease, originals, decoded, lease._active_decode_bytes)
+
+    def change_active_decode(self, lease: ImageMemoryLease, change: int) -> None:
+        with self._lock:
+            active = lease._active_decode_bytes + change
+            if active < 0:
+                raise RuntimeError("Unbalanced image decoder reservation")
+            self._resize_locked(
+                lease, lease.original_bytes, lease.decoded_bytes, active
+            )
+
+    def _resize_locked(
+        self, lease: ImageMemoryLease, originals: int, decoded: int, active: int
+    ) -> None:
+        if not lease.active:
+            raise RuntimeError("Image memory reservation is closed")
+        required = _working_bytes(originals, max(decoded, active))
+        increase = required - lease.reserved_bytes
+        if increase > 0:
             capacity = self._limit()
             if (
                 self._maintenance
@@ -217,16 +260,20 @@ class ImageMemoryBudget:
                 raise ImageMemoryCapacityError(
                     reason="run_growth_capacity", required=required, capacity=capacity
                 )
-            self._used += increase
-            lease.original_bytes = originals
-            lease.decoded_bytes = decoded
-            lease.reserved_bytes = required
+        self._used += increase
+        lease.original_bytes = originals
+        lease.decoded_bytes = decoded
+        lease._active_decode_bytes = active
+        lease.reserved_bytes = required
+        if increase > 0:
             _observe(
                 "image_memory_grown",
                 original_bytes=originals,
-                decoded_bytes=decoded,
+                decoded_bytes=max(decoded, active),
                 reserved_bytes=required,
             )
+        elif increase < 0:
+            self._wake_waiters_locked()
 
     def retain(self, lease: ImageMemoryLease) -> None:
         with self._lock:
@@ -353,12 +400,7 @@ def synchronous_image_work(
     if parent is not None and not independent:
         with parent.hold():
             parent.ensure(
-                (
-                    parent.original_bytes + original_bytes
-                    if add_originals
-                    else max(parent.original_bytes, original_bytes)
-                ),
-                decoded_bytes=decoded_bytes,
+                original_bytes, decoded_bytes=decoded_bytes, add_originals=add_originals
             )
             yield parent
         return

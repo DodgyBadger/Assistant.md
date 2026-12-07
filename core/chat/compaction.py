@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -73,7 +73,7 @@ from core.runtime.execution_tasks import (
     compaction_task_label,
     get_current_execution_task,
 )
-from core.runtime.image_memory import image_work_scope
+from core.runtime.image_memory import bind_image_memory_lease, image_work_scope
 from core.runtime.state import get_runtime_context
 from core.runtime.task_runner import ExecutionTaskSpec
 from core.settings import (
@@ -83,12 +83,13 @@ from core.settings import (
     get_compaction_low_watermark_tokens,
     get_compaction_retained_turns,
     get_compaction_type,
+    get_persist_model_reasoning_parts,
 )
 from core.utils.history_tokens import estimate_history_tokens
 from core.utils.messages import render_content_text
 from core.utils.provider_errors import provider_exception_details
 
-from .chat_store import ChatStore
+from .chat_store import ChatStore, StoredChatMessage, _message_for_model_history
 
 logger = UnifiedLogger(tag="chat-compaction")
 
@@ -312,7 +313,8 @@ async def get_compaction_status(
     chat_store = store or ChatStore()
     stored = chat_store.get_stored_messages(session_id, vault_name, metadata_only=True)
     messages = [row.message for row in stored]
-    estimated_tokens = sum(row.estimated_tokens or 0 for row in stored)
+    estimate_tokens = stored_history_token_estimator(stored)
+    estimated_tokens = estimate_tokens(messages)
     threshold = get_compaction_high_watermark_tokens()
     strategy = resolve_session_compaction_strategy(
         store=chat_store,
@@ -344,6 +346,7 @@ async def get_compaction_status(
                         minimum_retained_groups=readiness.minimum_retained_groups,
                         retained_prefix_count=retained_prefix_count,
                         force=True,
+                        estimate_tokens=estimate_tokens,
                     )
                     is None
                 )
@@ -405,13 +408,18 @@ def _admit_compaction[**P, R](
         if not isinstance(store, ChatStore):
             raise TypeError("Compaction requires a chat store")
         originals = _compaction_image_bytes(store, session_id, vault_name)
-        async with image_work_scope(originals, source=(vault_name, session_id)):
-            return await operation(*args, **kwargs)
+        # Compaction reads a separate snapshot. The caller may still hold its
+        # originals, even when both operations refer to the same session.
+        lease = await get_runtime_context().image_memory.acquire(originals)
+        try:
+            with bind_image_memory_lease(lease, (vault_name, session_id)):
+                return await operation(*args, **kwargs)
+        finally:
+            lease.close()
 
     return admitted
 
 
-@_admit_compaction
 async def run_chat_context_compaction(
     *,
     session_id: str,
@@ -492,7 +500,6 @@ async def run_chat_context_compaction(
     return result
 
 
-@_admit_compaction
 async def compact_chat_context(
     *,
     session_id: str,
@@ -629,10 +636,14 @@ async def compact_chat_history(
                 session_id, vault_name
             )
             await _refresh_compaction_reservation(chat_store, session_id, vault_name)
-            messages = chat_store.get_history(session_id, vault_name) or []
-            stored_messages = chat_store.get_stored_messages(
-                session_id, vault_name, mode="effective"
-            )
+            stored_messages = chat_store.get_stored_messages(session_id, vault_name)
+            persist_reasoning = get_persist_model_reasoning_parts()
+            messages = [
+                _message_for_model_history(
+                    row.message, persist_reasoning_parts=persist_reasoning
+                )
+                for row in stored_messages
+            ]
             integrity = analyze_tool_history(messages)
             if not integrity.ok:
                 logger.warning(
@@ -893,6 +904,24 @@ def _unavailable_compaction_result(
     return result
 
 
+def stored_history_token_estimator(
+    rows: Sequence[StoredChatMessage],
+) -> Callable[[Sequence[ModelMessage]], int]:
+    """Use stored visual estimates while preserving sequence-level text estimation."""
+    adjustments = {
+        id(row.message): row.estimated_tokens - estimate_history_tokens([row.message])
+        for row in rows
+        if row.estimated_tokens is not None and row.image_bytes
+    }
+
+    def estimate(messages: Sequence[ModelMessage]) -> int:
+        return estimate_history_tokens(messages) + sum(
+            adjustments.get(id(message), 0) for message in messages
+        )
+
+    return estimate
+
+
 def plan_session_map_reduction(
     messages: list[ModelMessage],
     *,
@@ -902,10 +931,15 @@ def plan_session_map_reduction(
     history_revision: int | None = None,
     retained_prefix_count: int = 0,
     force: bool = False,
+    estimate_tokens: Callable[[Sequence[ModelMessage]], int] = estimate_history_tokens,
 ) -> SteppedHistoryEvictionPlan:
     """Apply one watermark policy to status, explicit upgrades, and reduction."""
     high_watermark_tokens, low_watermark_tokens = _reduction_watermarks(
-        messages, high_watermark_tokens, low_watermark_tokens, force=force
+        messages,
+        high_watermark_tokens,
+        low_watermark_tokens,
+        force=force,
+        estimate_tokens=estimate_tokens,
     )
     return plan_stepped_history_eviction(
         messages,
@@ -914,6 +948,7 @@ def plan_session_map_reduction(
         minimum_retained_groups=minimum_retained_groups,
         history_revision=history_revision,
         retained_prefix_count=retained_prefix_count,
+        estimate_tokens=estimate_tokens,
     )
 
 
@@ -925,10 +960,15 @@ def session_map_reduction_unavailability_reason(
     minimum_retained_groups: int,
     retained_prefix_count: int = 0,
     force: bool = False,
+    estimate_tokens: Callable[[Sequence[ModelMessage]], int] = estimate_history_tokens,
 ) -> str | None:
     """Assess the planner's eligibility without selecting an eviction boundary."""
     high_watermark_tokens, low_watermark_tokens = _reduction_watermarks(
-        messages, high_watermark_tokens, low_watermark_tokens, force=force
+        messages,
+        high_watermark_tokens,
+        low_watermark_tokens,
+        force=force,
+        estimate_tokens=estimate_tokens,
     )
     _, _, reason = _assess_stepped_history_eviction(
         messages,
@@ -936,15 +976,21 @@ def session_map_reduction_unavailability_reason(
         low_watermark_tokens=low_watermark_tokens,
         minimum_retained_groups=minimum_retained_groups,
         retained_prefix_count=retained_prefix_count,
+        estimate_tokens=estimate_tokens,
     )
     return reason
 
 
 def _reduction_watermarks(
-    messages: list[ModelMessage], high: int, low: int, *, force: bool
+    messages: list[ModelMessage],
+    high: int,
+    low: int,
+    *,
+    force: bool,
+    estimate_tokens: Callable[[Sequence[ModelMessage]], int] = estimate_history_tokens,
 ) -> tuple[int, int]:
     if force:
-        high = max(1, estimate_history_tokens(messages) - 1)
+        high = max(1, estimate_tokens(messages) - 1)
         low = min(low, high - 1)
     return high, low
 
@@ -956,6 +1002,7 @@ def _assess_stepped_history_eviction(
     low_watermark_tokens: int,
     minimum_retained_groups: int,
     retained_prefix_count: int,
+    estimate_tokens: Callable[[Sequence[ModelMessage]], int] = estimate_history_tokens,
 ) -> tuple[int, list[_HistoryMessageGroup], str | None]:
     """Share all no-op conditions between eligibility and full planning."""
     _validate_eviction_watermarks(
@@ -966,7 +1013,7 @@ def _assess_stepped_history_eviction(
         raise ValueError("Minimum retained groups must be at least one.")
     if retained_prefix_count < 0 or retained_prefix_count > len(messages):
         raise ValueError("Retained prefix must fit within history")
-    estimated = estimate_history_tokens(messages)
+    estimated = estimate_tokens(messages)
     evictable = messages[retained_prefix_count:]
     groups = _group_history_messages(evictable)
     if estimated < high_watermark_tokens:
@@ -988,6 +1035,7 @@ def plan_stepped_history_eviction(
     minimum_retained_groups: int,
     history_revision: int | None = None,
     retained_prefix_count: int = 0,
+    estimate_tokens: Callable[[Sequence[ModelMessage]], int] = estimate_history_tokens,
 ) -> SteppedHistoryEvictionPlan:
     """Plan safe oldest-group eviction within a preferred recent-turn budget."""
     estimated_before, groups, unavailable_reason = _assess_stepped_history_eviction(
@@ -996,6 +1044,7 @@ def plan_stepped_history_eviction(
         low_watermark_tokens=low_watermark_tokens,
         minimum_retained_groups=minimum_retained_groups,
         retained_prefix_count=retained_prefix_count,
+        estimate_tokens=estimate_tokens,
     )
     if unavailable_reason is not None:
         return _no_op_eviction_plan(
@@ -1024,7 +1073,7 @@ def plan_stepped_history_eviction(
     for group in evictable_groups:
         eviction_end_index = retained_prefix_count + group.end_index
         evicted_group_count += 1
-        estimated_after = estimate_history_tokens(
+        estimated_after = estimate_tokens(
             [
                 *messages[:retained_prefix_count],
                 *messages[eviction_end_index:],
@@ -1110,7 +1159,7 @@ def build_canonical_eviction_envelopes(
     if (
         len(stored_messages) != plan.message_count_before
         or len(model_messages) != plan.message_count_before
-        or sum(row.estimated_tokens or 0 for row in stored_messages)
+        or stored_history_token_estimator(stored_messages)(model_messages)
         != plan.estimated_tokens_before
     ):
         return CanonicalEvictionEnvelopeResult(
@@ -1508,8 +1557,11 @@ async def _execute_stepped_session_map_reduction(
         else:
             raise ValueError("Recovery-card history is not eligible for stepped maps")
 
-        await _refresh_compaction_reservation(store, session_id, vault_name)
-        messages = store.get_history(session_id, vault_name, mode="effective") or []
+        stored_messages = store.get_stored_messages(
+            session_id, vault_name, metadata_only=True
+        )
+        messages = [row.message for row in stored_messages]
+        estimate_tokens = stored_history_token_estimator(stored_messages)
         log_state.failure_reason = "reduction_planning_failed"
         plan = plan_session_map_reduction(
             messages,
@@ -1519,6 +1571,7 @@ async def _execute_stepped_session_map_reduction(
             history_revision=history_revision,
             retained_prefix_count=retained_prefix_count,
             force=force,
+            estimate_tokens=estimate_tokens,
         )
         if plan.status != "planned":
             if plan.reason in {
@@ -1645,7 +1698,7 @@ async def _execute_stepped_session_map_reduction(
             build_session_map_context_message(authored.draft),
             *messages[plan.eviction_end_index :],
         ]
-        estimated_after = estimate_history_tokens(projected_messages_after)
+        estimated_after = estimate_tokens(projected_messages_after)
         log_state.failure_reason = "checkpoint_commit_failed"
         committed: SessionMapCheckpointResult = commit_session_map_context_checkpoint(
             store=store,

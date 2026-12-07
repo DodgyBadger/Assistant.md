@@ -252,12 +252,14 @@ class ChatStore:
         vault_name: str,
         *,
         mode: HistoryMode = "effective",
+        connection: sqlite3.Connection | None = None,
     ) -> list[ModelMessage] | None:
         """Return provider-native message history for one session."""
         rows = self._fetch_messages(
             session_id=session_id,
             vault_name=vault_name,
             mode=mode,
+            connection=connection,
         )
         if not rows:
             return None
@@ -894,6 +896,7 @@ class ChatStore:
                 session_id=source_session_id,
                 vault_name=vault_name,
                 through_sequence_index=through_sequence_index,
+                metadata_only=True,
             )
             if not messages:
                 raise ValueError(
@@ -936,6 +939,7 @@ class ChatStore:
                     checkpoint,
                     session_id=source_session_id,
                     vault_name=vault_name,
+                    metadata_only=True,
                 )
             source_metadata["fork"] = {
                 "source_session_id": source_session_id,
@@ -999,18 +1003,17 @@ class ChatStore:
                         content_text,
                         message_json,
                         created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    )
+                    SELECT ?, vault_name, sequence_index, direction, message_type, role,
+                           content_text, message_json, created_at
+                    FROM chat_messages
+                    WHERE session_id = ? AND vault_name = ? AND sequence_index = ?
                     """,
                     (
                         new_session_id,
+                        source_session_id,
                         vault_name,
                         message.sequence_index,
-                        message.direction,
-                        message.message_type,
-                        message.role,
-                        message.content_text,
-                        message.message_json,
-                        message.created_at,
                     ),
                 )
                 copied_tool_call_ids.update(message.tool_call_ids)
@@ -2386,14 +2389,10 @@ class ChatStore:
         metadata_only: bool = False,
     ) -> list[StoredChatMessage]:
         try:
-            encoded_messages = (
-                [
-                    json.dumps(payload)
-                    for payload in json.loads(checkpoint.replacement_history_json)
-                ]
-                if metadata_only
-                else []
-            )
+            encoded_messages = [
+                json.dumps(payload)
+                for payload in json.loads(checkpoint.replacement_history_json)
+            ]
             projections = (
                 [
                     inspect_message(
@@ -2468,11 +2467,7 @@ class ChatStore:
                     role=role,
                     content_text=content_text,
                     created_at=checkpoint.created_at,
-                    message_json=(
-                        encoded_messages[sequence_index]
-                        if metadata_only
-                        else _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
-                    ),
+                    message_json=encoded_messages[sequence_index],
                     message=message,
                     _image_owner=ImageOwner(
                         vault_name, session_id, "checkpoint", checkpoint.checkpoint_id
