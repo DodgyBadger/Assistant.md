@@ -298,8 +298,11 @@ def _history_item_to_model_messages(item: Any) -> list[ModelMessage]:
     if isinstance(item, ContextMessage):
         return [_context_message_to_model_message(item)]
     if isinstance(item, HistoryMessage):
-        if isinstance(item.message, dict):
-            restored = _deserialize_model_message(item.message)
+        payload = (
+            item._message_loader() if item._message_loader is not None else item.message
+        )
+        if isinstance(payload, dict):
+            restored = _deserialize_model_message(payload)
             if restored is not None:
                 return [restored]
         return [
@@ -313,7 +316,9 @@ def _history_item_to_model_messages(item: Any) -> list[ModelMessage]:
         ]
     if isinstance(item, ToolExchange | ToolExchangeBatch):
         restored_messages: list[ModelMessage] = []
-        for payload in (item.request_message, item.response_message):
+        for name in ("request_message", "response_message"):
+            loader = getattr(item, f"_{name}_loader")
+            payload = loader() if loader is not None else getattr(item, name)
             message = _deserialize_model_message(payload)
             if message is None:
                 return [

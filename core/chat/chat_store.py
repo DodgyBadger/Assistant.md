@@ -7,7 +7,7 @@ import sqlite3
 import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, fields, is_dataclass, replace
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, cast
 
 from pydantic import TypeAdapter
@@ -106,6 +106,7 @@ class StoredChatMessage:
     message: ModelMessage
     estimated_tokens: int | None = None
     image_bytes: int = 0
+    _image_owner: ImageOwner | None = field(default=None, repr=False, compare=False)
 
     @property
     def tool_call_ids(self) -> tuple[str, ...]:
@@ -288,6 +289,28 @@ class ChatStore:
             connection=connection,
             metadata_only=metadata_only,
         )
+
+    def hydrate_stored_messages(
+        self,
+        messages: Sequence[StoredChatMessage],
+        *,
+        image_cache: dict[str, bytes] | None = None,
+    ) -> list[StoredChatMessage]:
+        """Resolve selected owned metadata rows; callers must reserve capacity first."""
+        cache = image_cache if image_cache is not None else {}
+        conn = self._connect()
+        try:
+            hydrated = []
+            for row in messages:
+                if row._image_owner is None:
+                    raise ValueError("Stored message does not identify its image owner")
+                message = decode_message(
+                    conn, row._image_owner, row.message_json, image_cache=cache
+                )
+                hydrated.append(replace(row, message=message))
+            return hydrated
+        finally:
+            conn.close()
 
     def get_stored_messages_range(
         self,
@@ -2447,6 +2470,9 @@ class ChatStore:
                         else _MODEL_MESSAGE_ADAPTER.dump_json(message).decode("utf-8")
                     ),
                     message=message,
+                    _image_owner=ImageOwner(
+                        vault_name, session_id, "checkpoint", checkpoint.checkpoint_id
+                    ),
                     estimated_tokens=(
                         projections[sequence_index].estimated_tokens
                         if metadata_only
@@ -2691,6 +2717,9 @@ class ChatStore:
                     created_at=str(created_at or ""),
                     message_json=str(message_json),
                     message=message,
+                    _image_owner=ImageOwner(
+                        vault_name, session_id, "message", str(sequence_index)
+                    ),
                     estimated_tokens=(
                         projection.estimated_tokens if projection else None
                     ),

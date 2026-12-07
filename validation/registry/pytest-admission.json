@@ -390,7 +390,7 @@
     },
     {
       "path": "scenarios/integration/core/test_authoring_context.py",
-      "sha256": "e1048c19cf24af409c5b4ffd41e03bd841a75fa55ef9abda79b9b5a306555f2b",
+      "sha256": "d890179e8129d2a013670a64474c7b540dade0a3f3ca1f0d5177745ba301d7d9",
       "kind": "behavioral",
       "tests": [
         "test_history_assembly_groups_tool_exchange",
@@ -584,7 +584,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_manual_retry.py",
-      "sha256": "0c6d2a344194759ae872bd5659f0426e78bd7078f20aa735a42401cc1c9892da",
+      "sha256": "464ca0af8ed294272b21858677c8eb27dba146f864b492c44d9e09a4b33d8453",
       "kind": "behavioral",
       "tests": [
         "test_manual_retry_interrupted_chat"
@@ -3795,7 +3795,7 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "1ec6022d61b2181a5296e0ad1b95dfb2520f6a337cff82e8f0e16c2df0baa439",
+      "sha256": "1216ee3b7d2b8529b55fec3f015bd288848d014cb0fa1762dd85b00a2248e22d",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
       ]

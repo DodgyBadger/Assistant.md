@@ -36,7 +36,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from core.authoring.context_manager import ContextTemplateExecutionError
 from core.browser.handoff import HandoffView
 from core.chat import executor as chat_executor
-from core.chat.chat_store import ChatStore
+from core.chat.chat_store import ChatStore, StoredChatMessage
 from core.chat.compaction import chat_session_history_lock
 from core.chat.deferred_reviews import (
     DeferredReviewError,
@@ -66,6 +66,7 @@ from core.runtime.execution_tasks import (
     chat_session_scope,
     chat_task_label,
 )
+from core.runtime.image_memory import ImageMemoryLease, bind_image_memory_lease
 from core.runtime.state import get_runtime_context
 from core.runtime.task_runner import (
     ExecutionGatePolicy,
@@ -290,14 +291,7 @@ async def _handle_failed_chat_task(
         )
 
 
-async def start_chat_turn_retry_task(
-    *,
-    vault_name: str,
-    vault_path: str,
-    session_id: str,
-    event_buffer: ChatTaskEventBuffer | None = None,
-) -> ChatStreamTaskStart:
-    """Retry the latest retryable unfinished chat turn without duplicating the user request."""
+def _retry_turn_marker(vault_name: str, session_id: str) -> tuple[dict[str, Any], int]:
     metadata = _CHAT_STORE.get_session_metadata(session_id, vault_name)
     marker = metadata.get(chat_executor._LATEST_TURN_FAILURE_METADATA_KEY)
     if not isinstance(marker, dict) or marker.get("status") != "failed":
@@ -317,11 +311,70 @@ async def start_chat_turn_retry_task(
             "The unfinished turn marker does not identify an accepted user message."
         ) from exc
 
-    stored_messages = _CHAT_STORE.get_stored_messages(
-        session_id,
-        vault_name,
-        mode="effective",
+    return marker, accepted_sequence_index
+
+
+async def start_chat_turn_retry_task(
+    *,
+    vault_name: str,
+    vault_path: str,
+    session_id: str,
+    event_buffer: ChatTaskEventBuffer | None = None,
+) -> ChatStreamTaskStart:
+    """Reserve the complete retry input before reading any original images."""
+    marker, accepted_sequence_index = _retry_turn_marker(vault_name, session_id)
+    revision = _CHAT_STORE.get_session_history_revision(session_id, vault_name)
+    metadata = _CHAT_STORE.get_stored_messages(
+        session_id, vault_name, metadata_only=True
     )
+    if not any(row.sequence_index == accepted_sequence_index for row in metadata):
+        raise ValueError(
+            "The accepted user message for the unfinished turn was not found."
+        )
+    required = sum(
+        row.image_bytes
+        for row in metadata
+        if row.sequence_index <= accepted_sequence_index
+    )
+    lease = await get_runtime_context().image_memory.acquire(required)
+    try:
+        if _CHAT_STORE.get_session_history_revision(session_id, vault_name) != revision:
+            raise ValueError(
+                "Chat history changed while waiting for retry capacity; retry again."
+            )
+        stored_messages = _CHAT_STORE.hydrate_stored_messages(
+            [row for row in metadata if row.sequence_index <= accepted_sequence_index]
+        )
+        if _CHAT_STORE.get_session_history_revision(session_id, vault_name) != revision:
+            raise ValueError(
+                "Chat history changed while loading the retry; retry again."
+            )
+        return await _start_admitted_chat_turn_retry(
+            vault_name=vault_name,
+            vault_path=vault_path,
+            session_id=session_id,
+            event_buffer=event_buffer,
+            marker=marker,
+            accepted_sequence_index=accepted_sequence_index,
+            stored_messages=stored_messages,
+            lease=lease,
+        )
+    except BaseException:
+        lease.close()
+        raise
+
+
+async def _start_admitted_chat_turn_retry(
+    *,
+    vault_name: str,
+    vault_path: str,
+    session_id: str,
+    event_buffer: ChatTaskEventBuffer | None,
+    marker: dict[str, Any],
+    accepted_sequence_index: int,
+    stored_messages: list[StoredChatMessage],
+    lease: ImageMemoryLease,
+) -> ChatStreamTaskStart:
     accepted_message = next(
         (
             message
@@ -379,6 +432,7 @@ async def start_chat_turn_retry_task(
         context_template=None,
         chat_mode=chat_mode,
         message_history_override=message_history,
+        image_memory_lease=lease,
     )
     retained_images = [
         image
@@ -492,7 +546,7 @@ async def start_deferred_review_resume_task(
                 session_id=session_id,
                 tools=tools,
                 model=model,
-                message_history=review.resume_messages,
+                review=review,
                 deferred_tool_results=deferred_tool_results,
                 thinking=thinking,
                 context_template=context_template,
@@ -872,16 +926,19 @@ async def _run_prepared_chat_stream_task(
 ) -> None:
     """Run one prepared chat and always release its external tool leases."""
     try:
-        await _run_prepared_chat_stream_task_inner(
-            task_id=task_id,
-            task=task,
-            prepared=prepared,
-            vault_name=vault_name,
-            vault_path=vault_path,
-            session_id=session_id,
-            event_buffer=event_buffer,
-            persist_user_request=persist_user_request,
-        )
+        with bind_image_memory_lease(
+            prepared.image_memory_lease, (vault_name, session_id)
+        ):
+            await _run_prepared_chat_stream_task_inner(
+                task_id=task_id,
+                task=task,
+                prepared=prepared,
+                vault_name=vault_name,
+                vault_path=vault_path,
+                session_id=session_id,
+                event_buffer=event_buffer,
+                persist_user_request=persist_user_request,
+            )
     finally:
         await prepared.close()
 

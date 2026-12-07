@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -141,6 +142,9 @@ class HistoryMessage:
     message: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     text: str = ""
+    _message_loader: Callable[[], dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if not self.text:
@@ -168,6 +172,12 @@ class ToolExchange:
     result_text: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     text: str = ""
+    _request_message_loader: Callable[[], dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _response_message_loader: Callable[[], dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if not self.text:
@@ -224,6 +234,13 @@ class ToolExchangeBatch:
     exchanges: tuple[ToolExchange, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
     text: str = ""
+
+    _request_message_loader: Callable[[], dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _response_message_loader: Callable[[], dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         if not self.text:

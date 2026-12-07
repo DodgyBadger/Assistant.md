@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -169,3 +170,64 @@ class ImageMemoryBudget:
             for event, loop in self._waiters.items():
                 if not loop.is_closed():
                     loop.call_soon_threadsafe(event.set)
+
+
+_current_source: ContextVar[tuple[ImageMemoryLease, tuple[str, str] | None] | None] = (
+    ContextVar("image_memory_source", default=None)
+)
+
+
+@contextmanager
+def bind_image_memory_lease(
+    lease: ImageMemoryLease | None, source: tuple[str, str] | None = None
+) -> Iterator[None]:
+    """Keep prepared image ownership visible through context and post-turn work."""
+    if lease is None:
+        yield
+        return
+    if not lease.active:
+        raise RuntimeError("Image memory reservation is closed")
+    token = _current_lease.set(lease)
+    source_token = _current_source.set((lease, source))
+    try:
+        yield
+    finally:
+        _current_source.reset(source_token)
+        _current_lease.reset(token)
+
+
+@asynccontextmanager
+async def image_work_scope(
+    original_bytes: int = 0, *, source: tuple[str, str] | None = None
+) -> AsyncIterator[ImageMemoryLease | None]:
+    """Own standalone image work or borrow its caller without waiting on itself."""
+    from core.runtime.state import get_runtime_context, has_runtime_context
+
+    if not has_runtime_context():
+        if original_bytes:
+            raise RuntimeError("Image work requires an active runtime")
+        yield None
+        return
+    parent = _current_lease.get()
+    if parent is not None and parent.active:
+        owner = _current_source.get()
+        if original_bytes:
+            same_source = (
+                owner is not None
+                and owner[0] is parent
+                and source is not None
+                and owner[1] == source
+            )
+            parent.ensure(
+                max(parent.original_bytes, original_bytes)
+                if same_source
+                else parent.original_bytes + original_bytes
+            )
+        yield parent
+        return
+    lease = await get_runtime_context().image_memory.acquire(original_bytes)
+    try:
+        with bind_image_memory_lease(lease, source):
+            yield lease
+    finally:
+        lease.close()

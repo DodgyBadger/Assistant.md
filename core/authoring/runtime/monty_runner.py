@@ -34,6 +34,7 @@ from core.authoring.registry import (
 from core.authoring.runtime.monty_values import MontyValueConverter
 from core.authoring.shared.tool_binding import resolve_tool_binding
 from core.logger import UnifiedLogger
+from core.runtime.image_memory import image_work_scope
 from core.settings.store import get_enabled_tools_config
 
 logger = UnifiedLogger(tag="authoring-monty")
@@ -66,6 +67,29 @@ class _PrintCapture:
 
 
 async def run_authoring_monty(
+    *,
+    workflow_id: str,
+    code: str,
+    host: AuthoringHost,
+    inputs: dict[str, Any] | None = None,
+    script_name: str = "main.py",
+    type_check: bool = True,
+    registry: AuthoringCapabilityRegistry | None = None,
+) -> AuthoringMontyExecutionResult:
+    """Own explicit image inspection while metadata-only scripts reserve no bytes."""
+    async with image_work_scope():
+        return await _run_authoring_monty(
+            workflow_id=workflow_id,
+            code=code,
+            host=host,
+            inputs=inputs,
+            script_name=script_name,
+            type_check=type_check,
+            registry=registry,
+        )
+
+
+async def _run_authoring_monty(
     *,
     workflow_id: str,
     code: str,

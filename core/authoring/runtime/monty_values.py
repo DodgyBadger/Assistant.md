@@ -34,6 +34,7 @@ _LAZY_HISTORY_TYPES = frozenset(
 class _AuthoringInstance(ClassInstance):
     def __init__(self, value: Any, convert: Callable[[Any], Any]) -> None:
         self._convert = convert
+        self._history_value = value
         self._has_message_payloads = type(value) in {
             HistoryMessage,
             ToolExchange,
@@ -60,6 +61,9 @@ class _AuthoringInstance(ClassInstance):
             and name in {"message", "request_message", "response_message"}
             and isinstance(value, dict)
         ):
+            loader = getattr(self._history_value, f"_{name}_loader", None)
+            if loader is not None:
+                value = loader()
             value = json_message_payload(value)
         return self._convert(value)
 

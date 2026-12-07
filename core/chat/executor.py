@@ -31,6 +31,11 @@ from core.chat.chat_store import ChatStore
 from core.chat.compaction import (
     maybe_auto_compact_after_turn,
 )
+from core.chat.deferred_reviews import (
+    StoredDeferredReview,
+    deferred_review_image_bytes,
+    get_deferred_review,
+)
 from core.chat.instructions import constant_instruction, primary_chat_instruction_layers
 from core.chat.model_selection import resolve_chat_model_alias
 from core.chat.run_recovery import ChatRunRecoveryCoordinator
@@ -1007,11 +1012,12 @@ async def _prepare_chat_execution(
     chat_mode: ChatMode = NORMAL_CHAT_MODE,
     message_history_override: list[ModelMessage] | None = None,
     display_prompt: str | None = None,
+    image_memory_lease: ImageMemoryLease | None = None,
 ) -> PreparedChatExecution:
     """Perform chat preflight before either sync or streaming execution begins."""
     model = resolve_chat_model_alias(model, session_id=session_id)
     _validate_image_capability(model, image_paths, image_uploads)
-    lease = await _reserve_chat_image_memory(
+    lease = image_memory_lease or await _reserve_chat_image_memory(
         session_id=session_id,
         vault_name=vault_name,
         vault_path=vault_path,
@@ -1118,6 +1124,57 @@ async def _prepare_chat_execution(
 
 
 async def _prepare_deferred_review_resume_execution(
+    *,
+    vault_name: str,
+    vault_path: str,
+    session_id: str,
+    tools: list[str],
+    model: str,
+    review: StoredDeferredReview,
+    deferred_tool_results: DeferredToolResults,
+    thinking: ThinkingValue | None = None,
+    context_template: str | None = None,
+    chat_mode: ChatMode = NORMAL_CHAT_MODE,
+) -> PreparedChatExecution:
+    """Admit an owned review transcript inside the queued task before loading it."""
+    model = resolve_chat_model_alias(model, session_id=session_id)
+    required = deferred_review_image_bytes(
+        vault_name=vault_name, session_id=session_id, artifact_ref=review.artifact_ref
+    )
+    if required:
+        _validate_image_capability(model, None, None, retained_image_count=1)
+    lease = await get_runtime_context().image_memory.acquire(required)
+    try:
+        loaded = get_deferred_review(
+            vault_name=vault_name,
+            session_id=session_id,
+            artifact_ref=review.artifact_ref,
+        )
+        if loaded is None or loaded.status != "resuming":
+            raise ValueError(
+                "The deferred review is no longer available for resumption."
+            )
+        lease.ensure(history_image_bytes(loaded.resume_messages))
+        prepared = await _build_deferred_review_resume_execution(
+            vault_name=vault_name,
+            vault_path=vault_path,
+            session_id=session_id,
+            tools=tools,
+            model=model,
+            message_history=loaded.resume_messages,
+            deferred_tool_results=deferred_tool_results,
+            thinking=thinking,
+            context_template=context_template,
+            chat_mode=chat_mode,
+        )
+        prepared.image_memory_lease = lease
+        return prepared
+    except BaseException:
+        lease.close()
+        raise
+
+
+async def _build_deferred_review_resume_execution(
     *,
     vault_name: str,
     vault_path: str,

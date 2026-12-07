@@ -65,6 +65,39 @@ async def test_manual_retry_interrupted_chat(app: Application) -> None:
         assert failure["retryable"] is True
         image_path.unlink()
         server.mode = "success"
+        from validation.support.memory.image_storage_reads import image_blob_reads
+
+        assert (
+            app.request(
+                "/api/system/settings/general/image_memory_budget_mb",
+                "PUT",
+                {"value": "16"},
+            ).status_code
+            == 200
+        )
+        before_refusal = len(server.requests)
+        with image_blob_reads() as reads:
+            refused = await app.request_async(
+                f"/api/chat/sessions/{session}/retry",
+                "POST",
+                {"vault_name": vault.name},
+            )
+            if refused.status_code == 200:
+                assert (await app.wait_task(refused.json()["task"]["task_id"]))[
+                    "status"
+                ] == "failed"
+            else:
+                assert 400 <= refused.status_code < 500
+        assert not reads, "Retry loaded originals before capacity admission"
+        assert len(server.requests) == before_refusal
+        assert (
+            app.request(
+                "/api/system/settings/general/image_memory_budget_mb",
+                "PUT",
+                {"value": "768"},
+            ).status_code
+            == 200
+        )
         before = len(server.requests)
         retry = await app.request_async(
             f"/api/chat/sessions/{session}/retry",

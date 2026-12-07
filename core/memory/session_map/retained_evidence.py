@@ -172,6 +172,7 @@ def _session_ops_window_fragments(
                     vault_name,
                     after_sequence_index=sequence_index - 1,
                     through_sequence_index=sequence_index,
+                    metadata_only=True,
                 )
                 canonical_messages[sequence_index] = (
                     selected[0] if len(selected) == 1 else None

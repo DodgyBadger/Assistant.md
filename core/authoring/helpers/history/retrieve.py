@@ -71,6 +71,7 @@ async def execute(
         limit=limit,
         message_filter=message_filter,
         native_payloads=True,
+        metadata_only=True,
     )
     history_payloads: list[dict[str, Any]] = []
     for item in result.items:
@@ -173,6 +174,7 @@ def _build_safe_history_items(
                 role=str(getattr(current, "role", "") or ""),
                 content=str(getattr(current, "content", "") or ""),
                 message=current_message,
+                _message_loader=getattr(current, "_message_loader", None),
                 metadata=dict(getattr(current, "metadata", {}) or {}),
             )
         )
@@ -244,6 +246,8 @@ def _consume_tool_exchange(
             tool_name=str(tool_call_part.get("tool_name") or "").strip(),
             request_message=dict(first_message),
             response_message=dict(second_message),
+            _request_message_loader=getattr(first, "_message_loader", None),
+            _response_message_loader=getattr(second, "_message_loader", None),
             call_arguments=_tool_call_arguments(tool_call_part),
             result_text=_tool_return_text(tool_returns_by_id[tool_call_id]),
             metadata=metadata,
@@ -256,6 +260,8 @@ def _consume_tool_exchange(
         ToolExchangeBatch(
             request_message=dict(first_message),
             response_message=dict(second_message),
+            _request_message_loader=getattr(first, "_message_loader", None),
+            _response_message_loader=getattr(second, "_message_loader", None),
             exchanges=exchanges,
             metadata=metadata | {"tool_exchange_count": len(exchanges)},
         ),

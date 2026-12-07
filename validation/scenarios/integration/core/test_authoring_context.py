@@ -211,6 +211,47 @@ async def test_image_history_roundtrip_preserves_native_payloads_and_tool_batche
         prefer_message_history=True,
     )
     from core.identity import LOCAL_USER_AUTHORITY, use_execution_authority
+    from validation.support.memory.image_storage_reads import image_blob_reads
+
+    stored_host = WorkflowAuthoringHost(
+        workflow_id=host.workflow_id,
+        vault_path=str(vault),
+        reference_date=datetime(2026, 12, 6),
+        chat_session_id="image-roundtrip",
+        prefer_message_history=False,
+    )
+    with image_blob_reads() as reads:
+        with use_execution_authority(LOCAL_USER_AUTHORITY):
+            text_result = await run_authoring_monty(
+                workflow_id=stored_host.workflow_id,
+                host=stored_host,
+                code='h = await retrieve_history(scope="session", limit="all")\n{"count": h.item_count, "text": h.items[0].text}',
+            )
+    assert text_result.value["count"] == 3
+    assert "Inspect the image." in text_result.value["text"]
+    assert not reads, "Text-only history selection loaded image originals"
+
+    from core.authoring.context_manager import _history_item_to_model_messages
+    from core.runtime.image_memory import image_work_scope
+
+    # Passing selected records back without inspecting .message must hydrate only
+    # at model assembly, under the operation's reservation.
+    async with image_work_scope():
+        with image_blob_reads() as selected_reads:
+            with use_execution_authority(LOCAL_USER_AUTHORITY):
+                selected = await run_authoring_monty(
+                    workflow_id=stored_host.workflow_id,
+                    host=stored_host,
+                    code='h = await retrieve_history(scope="session", limit="all")\nawait assemble_context(history=h.items[:2])',
+                )
+            assert not selected_reads
+            compiled = [
+                message
+                for item in selected.value.messages
+                for message in _history_item_to_model_messages(item)
+            ]
+            assert compiled == history[:3]
+            assert selected_reads, "Selected images never reached model assembly"
 
     with use_execution_authority(LOCAL_USER_AUTHORITY):
         result = await run_authoring_monty(

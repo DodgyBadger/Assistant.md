@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import wraps
 from typing import Any
 
 from pydantic_ai.messages import (
@@ -72,6 +73,7 @@ from core.runtime.execution_tasks import (
     compaction_task_label,
     get_current_execution_task,
 )
+from core.runtime.image_memory import image_work_scope
 from core.runtime.state import get_runtime_context
 from core.runtime.task_runner import ExecutionTaskSpec
 from core.settings import (
@@ -371,6 +373,45 @@ async def get_compaction_status(
     )
 
 
+def _compaction_image_bytes(store: ChatStore, session_id: str, vault_name: str) -> int:
+    return sum(
+        row.image_bytes
+        for row in store.get_stored_messages(session_id, vault_name, metadata_only=True)
+    )
+
+
+async def _refresh_compaction_reservation(
+    store: ChatStore, session_id: str, vault_name: str
+) -> None:
+    # Recheck after the history lock: the session may have grown while waiting.
+    async with image_work_scope(
+        _compaction_image_bytes(store, session_id, vault_name),
+        source=(vault_name, session_id),
+    ):
+        pass
+
+
+def _admit_compaction[**P, R](
+    operation: Callable[P, Awaitable[R]],
+) -> Callable[P, Awaitable[R]]:
+    @wraps(operation)
+    async def admitted(*args: P.args, **kwargs: P.kwargs) -> R:
+        session_id, vault_name = kwargs.get("session_id"), kwargs.get("vault_name")
+        store = kwargs.get("store")
+        if not isinstance(session_id, str) or not isinstance(vault_name, str):
+            raise TypeError("Compaction requires a session and vault")
+        if store is None:
+            store = ChatStore()
+        if not isinstance(store, ChatStore):
+            raise TypeError("Compaction requires a chat store")
+        originals = _compaction_image_bytes(store, session_id, vault_name)
+        async with image_work_scope(originals, source=(vault_name, session_id)):
+            return await operation(*args, **kwargs)
+
+    return admitted
+
+
+@_admit_compaction
 async def run_chat_context_compaction(
     *,
     session_id: str,
@@ -451,6 +492,7 @@ async def run_chat_context_compaction(
     return result
 
 
+@_admit_compaction
 async def compact_chat_context(
     *,
     session_id: str,
@@ -538,6 +580,7 @@ async def compact_chat_context(
     return result
 
 
+@_admit_compaction
 async def compact_chat_history(
     *,
     session_id: str,
@@ -585,6 +628,7 @@ async def compact_chat_history(
             last_message_sequence_index = chat_store.get_highest_message_sequence_index(
                 session_id, vault_name
             )
+            await _refresh_compaction_reservation(chat_store, session_id, vault_name)
             messages = chat_store.get_history(session_id, vault_name) or []
             stored_messages = chat_store.get_stored_messages(
                 session_id, vault_name, mode="effective"
@@ -1060,13 +1104,14 @@ def build_canonical_eviction_envelopes(
         )
 
     stored_messages = store.get_stored_messages(
-        session_id, vault_name, mode="effective"
+        session_id, vault_name, mode="effective", metadata_only=True
     )
-    model_messages = store.get_history(session_id, vault_name, mode="effective") or []
+    model_messages = [row.message for row in stored_messages]
     if (
         len(stored_messages) != plan.message_count_before
         or len(model_messages) != plan.message_count_before
-        or estimate_history_tokens(model_messages) != plan.estimated_tokens_before
+        or sum(row.estimated_tokens or 0 for row in stored_messages)
+        != plan.estimated_tokens_before
     ):
         return CanonicalEvictionEnvelopeResult(
             status="unavailable",
@@ -1463,6 +1508,7 @@ async def _execute_stepped_session_map_reduction(
         else:
             raise ValueError("Recovery-card history is not eligible for stepped maps")
 
+        await _refresh_compaction_reservation(store, session_id, vault_name)
         messages = store.get_history(session_id, vault_name, mode="effective") or []
         log_state.failure_reason = "reduction_planning_failed"
         plan = plan_session_map_reduction(
@@ -1672,7 +1718,9 @@ def _build_retained_session_map_evidence(
     plan: SteppedHistoryEvictionPlan,
 ) -> tuple[SessionMapMessageEvidence, ...]:
     """Project the canonical retained suffix as citable authoring evidence."""
-    stored = store.get_stored_messages(session_id, vault_name, mode="effective")
+    stored = store.get_stored_messages(
+        session_id, vault_name, mode="effective", metadata_only=True
+    )
     return project_retained_session_map_evidence(stored[plan.eviction_end_index :])
 
 
@@ -1693,11 +1741,12 @@ def _build_retrieved_session_map_evidence(
             through_sequence_index=store.get_highest_message_sequence_index(
                 session_id, vault_name
             ),
+            metadata_only=True,
         )
     else:
-        stored = store.get_stored_messages(session_id, vault_name, mode="effective")[
-            plan.retained_prefix_count :
-        ]
+        stored = store.get_stored_messages(
+            session_id, vault_name, mode="effective", metadata_only=True
+        )[plan.retained_prefix_count :]
     return project_retrieved_session_map_evidence(
         store=store,
         session_id=session_id,

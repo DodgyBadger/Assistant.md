@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Protocol
+from weakref import WeakSet
 
 from pydantic import TypeAdapter
 from pydantic_ai.messages import ModelMessage
 
 from core.chat.chat_store import ChatStore, StoredChatMessage, StoredChatToolEvent
 from core.chat.image_storage import message_payload_with_image_bytes
+from core.runtime.image_memory import ImageMemoryLease, _current_lease
 from core.utils.messages import extract_role_and_text, run_slice
 
 _MODEL_MESSAGE_ADAPTER: TypeAdapter[ModelMessage] = TypeAdapter(ModelMessage)
@@ -55,6 +58,9 @@ class ConversationHistoryItem:
     direction: str | None = None
     message: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+    _message_loader: Callable[[], dict[str, Any]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True)
@@ -75,17 +81,7 @@ class ConversationHistoryResult:
             "scope": self.scope,
             "session_id": self.session_id,
             "item_count": self.item_count,
-            "items": [
-                asdict(item)
-                | {
-                    "message": (
-                        json_message_payload(item.message)
-                        if item.message is not None
-                        else None
-                    )
-                }
-                for item in self.items
-            ],
+            "items": [_export_history_item(item) for item in self.items],
             "metadata": self.metadata,
         }
 
@@ -139,6 +135,7 @@ class ConversationHistoryProvider(Protocol):
         limit: int | str = "all",
         message_filter: str = "all",
         native_payloads: bool = False,
+        metadata_only: bool = False,
     ) -> ConversationHistoryResult: ...
 
     def get_tool_events(
@@ -167,6 +164,7 @@ class InMemoryConversationHistoryProvider:
         limit: int | str = "all",
         message_filter: str = "all",
         native_payloads: bool = False,
+        metadata_only: bool = False,
     ) -> ConversationHistoryResult:
         normalized_scope = _normalize_scope(scope)
         normalized_filter = _normalize_message_filter(message_filter)
@@ -246,6 +244,7 @@ class SQLiteConversationHistoryProvider:
         limit: int | str = "all",
         message_filter: str = "all",
         native_payloads: bool = False,
+        metadata_only: bool = False,
     ) -> ConversationHistoryResult:
         normalized_scope = _normalize_scope(scope)
         normalized_filter = _normalize_message_filter(message_filter)
@@ -264,9 +263,13 @@ class SQLiteConversationHistoryProvider:
                 },
             )
 
-        stored_messages = self.store.get_stored_messages(
+        revision = self.store.get_session_history_revision(
             requested_session_id, self.vault_name
         )
+        stored_messages = self.store.get_stored_messages(
+            requested_session_id, self.vault_name, metadata_only=metadata_only
+        )
+        image_cache: dict[str, bytes] = {}
         stored_messages = _filter_stored_messages(stored_messages, normalized_filter)
         if limit != "all":
             numeric_limit = _require_numeric_limit(limit)
@@ -277,6 +280,18 @@ class SQLiteConversationHistoryProvider:
                 message,
                 session_id=requested_session_id,
                 native_payloads=native_payloads,
+                message_loader=(
+                    _StoredHistoryMessage(
+                        self.store,
+                        message,
+                        requested_session_id,
+                        self.vault_name,
+                        revision,
+                        image_cache,
+                    )
+                    if metadata_only and message.image_bytes
+                    else None
+                ),
             )
             for message in stored_messages
         )
@@ -342,6 +357,7 @@ class ChatHistoryService:
         limit: int | str = "all",
         message_filter: str = "all",
         native_payloads: bool = False,
+        metadata_only: bool = False,
     ) -> ConversationHistoryResult:
         provider = self.resolve_conversation_history_provider(
             context=context,
@@ -353,6 +369,7 @@ class ChatHistoryService:
             limit=limit,
             message_filter=message_filter,
             native_payloads=native_payloads,
+            metadata_only=metadata_only,
         )
 
     def get_conversation_tool_events(
@@ -470,6 +487,7 @@ def _normalize_stored_message(
     *,
     session_id: str | None,
     native_payloads: bool = False,
+    message_loader: Callable[[], dict[str, Any]] | None = None,
 ) -> ConversationHistoryItem:
     run_id = getattr(message.message, "run_id", None)
     return ConversationHistoryItem(
@@ -477,6 +495,7 @@ def _normalize_stored_message(
         content=message.content_text,
         session_id=session_id,
         run_id=run_id,
+        _message_loader=message_loader,
         message_type=message.message_type,
         sequence_index=message.sequence_index,
         direction=message.direction,
@@ -587,3 +606,51 @@ def json_message_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if encoded is None:
         raise ValueError("Unable to serialize conversation message payload")
     return encoded
+
+
+@dataclass
+class _StoredHistoryMessage:
+    store: ChatStore
+    row: StoredChatMessage
+    session_id: str
+    vault_name: str
+    revision: int
+    image_cache: dict[str, bytes]
+    _payload: dict[str, Any] | None = field(default=None, init=False)
+    _charged: WeakSet[ImageMemoryLease] = field(default_factory=WeakSet, init=False)
+
+    def __call__(self) -> dict[str, Any]:
+        lease = _current_lease.get()
+        if lease is None or not lease.active:
+            raise RuntimeError(
+                "Native stored history requires an admitted authoring/model operation"
+            )
+        if lease not in self._charged:
+            lease.ensure(lease.original_bytes + self.row.image_bytes)
+            self._charged.add(lease)
+        if (
+            self.store.get_session_history_revision(self.session_id, self.vault_name)
+            != self.revision
+        ):
+            raise ValueError(
+                "Stored history changed during selection; retry the operation"
+            )
+        if self._payload is None:
+            native = self.store.hydrate_stored_messages(
+                [self.row], image_cache=self.image_cache
+            )[0]
+            self._payload = message_payload_with_image_bytes(native.message)
+        return self._payload
+
+
+def _export_history_item(item: ConversationHistoryItem) -> dict[str, Any]:
+    value = {
+        entry.name: getattr(item, entry.name)
+        for entry in fields(item)
+        if not entry.name.startswith("_")
+    }
+    payload = (
+        item._message_loader() if item._message_loader is not None else item.message
+    )
+    value["message"] = json_message_payload(payload) if payload is not None else None
+    return value

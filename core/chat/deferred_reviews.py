@@ -23,7 +23,12 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-from core.chat.image_storage import ImageOwner, decode_messages, encode_messages
+from core.chat.image_storage import (
+    ImageOwner,
+    decode_messages,
+    encode_messages,
+    inspect_message,
+)
 from core.database import connect_sqlite_from_system_db
 from core.identity import LOCAL_USER_PRINCIPAL_ID
 from core.logger import UnifiedLogger
@@ -226,6 +231,33 @@ def get_deferred_review(
     )
 
 
+def deferred_review_image_bytes(
+    *, vault_name: str, session_id: str, artifact_ref: str
+) -> int:
+    """Count owned resume image occurrences without opening converted originals."""
+    conn = connect_sqlite_from_system_db(DB_NAME)
+    try:
+        row = conn.execute(
+            "SELECT resume_messages_json FROM chat_deferred_reviews WHERE vault_name=? AND session_id=? AND artifact_ref=? AND status='resuming'",
+            (vault_name, session_id, artifact_ref),
+        ).fetchone()
+        if row is None:
+            raise DeferredReviewError(
+                "DeferredReviewStateConflict",
+                "The review is no longer available for resumption.",
+            )
+        payloads = json.loads(row[0])
+        if not isinstance(payloads, list):
+            raise ValueError("Invalid deferred review transcript")
+        owner = ImageOwner(vault_name, session_id, "review", artifact_ref)
+        return sum(
+            inspect_message(conn, owner, json.dumps(payload)).image_bytes
+            for payload in payloads
+        )
+    finally:
+        conn.close()
+
+
 def get_pending_deferred_review(
     *, vault_name: str, session_id: str, include_resume_messages: bool = True
 ) -> StoredDeferredReview | None:
@@ -305,7 +337,7 @@ def mark_deferred_review_submitted(
             existing = conn.execute(
                 """
                 SELECT artifact_ref, session_id, vault_name, originating_task_id,
-                       status, requests_json, resume_messages_json,
+                       status, requests_json, '[]' AS resume_messages_json,
                        resume_config_json, result_json, created_at, submitted_at,
                        resumed_task_id, error_json, review_context_json
                 FROM chat_deferred_reviews
@@ -335,7 +367,7 @@ def mark_deferred_review_submitted(
         row = conn.execute(
             """
             SELECT artifact_ref, session_id, vault_name, originating_task_id,
-                   status, requests_json, resume_messages_json,
+                   status, requests_json, '[]' AS resume_messages_json,
                    resume_config_json, result_json, created_at, submitted_at,
                    resumed_task_id, error_json, review_context_json
             FROM chat_deferred_reviews
@@ -346,7 +378,7 @@ def mark_deferred_review_submitted(
         conn.commit()
     finally:
         conn.close()
-    review = _review_from_row(row)
+    review = _review_from_row(row, include_resume_messages=False)
     logger.info(
         "chat_deferred_review_claimed",
         data={

@@ -79,6 +79,61 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         assert oversized["task"]["status"] == "failed"
         assert not server.requests
         assert not reads, "Oversized history was hydrated before image admission"
+        from pydantic_ai import DeferredToolRequests
+        from pydantic_ai.messages import ToolCallPart
+
+        from core.chat.deferred_reviews import create_deferred_review
+
+        call = ToolCallPart(
+            tool_name="file_write",
+            tool_call_id="capacity-review",
+            args={"operation": "write", "path": "Denied.md", "content": "Not written"},
+        )
+        review = create_deferred_review(
+            vault_name=vault.name,
+            session_id="capacity-review",
+            originating_task_id="capacity-origin",
+            requests=DeferredToolRequests(approvals=[call]),
+            resume_messages=[
+                ModelRequest(
+                    parts=[UserPromptPart(content=["Review original.", image])]
+                ),
+                ModelResponse(parts=[call]),
+            ],
+            resume_config={"model": "session-ops-model", "tools": ["file_write"]},
+        )
+        with image_blob_reads() as reads:
+            refused = await app.request_async(
+                f"/api/vaults/{vault.name}/chat/capacity-review/deferred-reviews/{review.artifact_ref}/submit",
+                "POST",
+                {
+                    "decisions": [
+                        {"tool_call_id": "capacity-review", "decision": "deny"}
+                    ]
+                },
+            )
+            assert refused.status_code == 200, refused.text
+            assert (await app.wait_task(refused.json()["task"]["task_id"]))[
+                "status"
+            ] == "failed"
+        assert not reads, "Review resume loaded originals before capacity admission"
+        assert not server.requests
+        assert not (vault / "Denied.md").exists()
+        assert (
+            app.request(
+                "/api/system/settings/general/compaction_strategy",
+                "PUT",
+                {"value": "recovery_card"},
+            ).status_code
+            == 200
+        )
+        with image_blob_reads() as reads:
+            await app.request_async(
+                "/api/chat/sessions/oversized/compact",
+                "POST",
+                {"vault_name": vault.name},
+            )
+        assert not reads, "Compaction loaded originals before capacity admission"
         assert (
             app.request(
                 "/api/system/settings/general/image_memory_budget_mb",
