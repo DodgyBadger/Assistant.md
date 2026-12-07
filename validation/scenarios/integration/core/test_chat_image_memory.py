@@ -128,11 +128,13 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
             == 200
         )
         with image_blob_reads() as reads:
-            await app.request_async(
+            compacted = await app.request_async(
                 "/api/chat/sessions/oversized/compact",
                 "POST",
                 {"vault_name": vault.name},
             )
+        assert compacted.status_code == 413
+        assert compacted.json()["error"] == "ImageMemoryCapacityExceeded"
         assert not reads, "Compaction loaded originals before capacity admission"
         assert (
             app.request(

@@ -45,6 +45,7 @@ from core.memory.session_map.checkpoints import (
     load_session_map_observed_through,
 )
 from core.runtime.execution_tasks import ExecutionTaskSnapshot, ExecutionTaskSource
+from core.runtime.image_memory import ImageMemoryCapacityError
 from core.runtime.state import RuntimeStateError, get_runtime_context
 from core.settings.store import (
     get_enabled_tool_names,
@@ -1473,6 +1474,19 @@ async def compact_chat_session_history(
             authority=authority,
             store=_chat_store,
         )
+    except ImageMemoryCapacityError as exc:
+        raise APIException(
+            status_code=413 if exc.required_bytes > exc.capacity_bytes else 409,
+            error_type="ImageMemoryCapacityExceeded",
+            message=str(exc),
+            details={
+                "session_id": session_id,
+                "vault_name": vault_name,
+                "reason": exc.reason,
+                "required_bytes": exc.required_bytes,
+                "capacity_bytes": exc.capacity_bytes,
+            },
+        ) from exc
     except Exception as exc:
         raise APIException(
             status_code=500,

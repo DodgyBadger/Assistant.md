@@ -3782,7 +3782,7 @@
     {
       "path": "scenarios/integration/core/test_chat_image_storage.py",
       "kind": "behavioral",
-      "sha256": "8f7c9333ee8b124fd58334419330d042378183ec1214ba4009ca3893c0457118",
+      "sha256": "ffa0272a6264f948203810e5d3be2d699cfa13548244541c82b11be7b9c2ee39",
       "tests": [
         "test_image_ownership_survives_fork_review_and_backup"
       ]
@@ -3795,7 +3795,7 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "1216ee3b7d2b8529b55fec3f015bd288848d014cb0fa1762dd85b00a2248e22d",
+      "sha256": "a1e502cdd04cc6425ce97e23f514c73974a18ccc2b1cda4da5368bfa7650e955",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
       ]

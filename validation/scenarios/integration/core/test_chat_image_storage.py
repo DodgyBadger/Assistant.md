@@ -69,6 +69,19 @@ async def test_image_ownership_survives_fork_review_and_backup(
     assert base64.b64encode(original).decode() not in persisted
     assert len(persisted) < len(original)
     image_path.unlink()
+    from core.memory.session_map.evidence import resolve_session_map_evidence_range
+
+    with image_blob_reads() as evidence_reads:
+        evidence = resolve_session_map_evidence_range(
+            store=store,
+            session_id=source,
+            vault_name=vault.name,
+            source_start_sequence_index=2,
+            source_end_sequence_index=3,
+            history_revision=store.get_session_history_revision(source, vault.name),
+        )
+    assert evidence.status == "resolved" and evidence.evidence[0].source_digest
+    assert not evidence_reads, "Text evidence hydration read image originals"
     summary = ModelRequest(parts=[SystemPromptPart(content="Retained image context.")])
     store.add_context_checkpoint(
         session_id=source,

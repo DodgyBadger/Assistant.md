@@ -266,6 +266,7 @@ def resolve_previous_map_excluded_sources(
             vault_name,
             after_sequence_index=start - 1,
             through_sequence_index=source.end,
+            metadata_only=True,
         ):
             if contains_session_map_retrieval_result(message.message) and (
                 not verified_admission
@@ -370,6 +371,7 @@ def resolve_session_map_evidence_range(
         vault_name,
         after_sequence_index=source_start_sequence_index - 1,
         through_sequence_index=source_end_sequence_index,
+        metadata_only=True,
     )
     if (
         not stored_messages
