@@ -501,6 +501,53 @@ def mark_deferred_review_terminal(
     return review
 
 
+def reopen_deferred_review_after_admission_refusal(
+    *,
+    vault_name: str,
+    session_id: str,
+    artifact_ref: str,
+    task_id: str,
+    pending_review_context: dict[str, Any],
+    reason: str,
+) -> None:
+    """Release this task's claim before any reviewed tool could execute."""
+    with ChatStore().transaction() as conn:
+        cursor = conn.execute(
+            """
+            UPDATE chat_deferred_reviews
+            SET status='pending', result_json=NULL, submitted_at=NULL,
+                resumed_task_id=NULL, error_json=NULL, review_context_json=?
+            WHERE vault_name=? AND session_id=? AND artifact_ref=?
+              AND status='resuming' AND resumed_task_id=?
+            """,
+            (
+                json.dumps(pending_review_context, ensure_ascii=False, sort_keys=True),
+                vault_name,
+                session_id,
+                artifact_ref,
+                task_id,
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise DeferredReviewError(
+                "DeferredReviewStateConflict",
+                "The resume task no longer owns the review claim.",
+                details={"artifact_ref": artifact_ref},
+            )
+    logger.info(
+        "chat_deferred_review_reopened",
+        data={
+            "event": "chat_deferred_review_reopened",
+            "status": "pending",
+            "task_id": task_id,
+            "artifact_ref": artifact_ref,
+            "vault_name": vault_name,
+            "session_id": session_id,
+            "reason": reason,
+        },
+    )
+
+
 def _interrupted_review_replies(
     history: list[ModelMessage], review: StoredDeferredReview
 ) -> list[ToolReturnPart]:

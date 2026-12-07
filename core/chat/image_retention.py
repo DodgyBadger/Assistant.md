@@ -12,6 +12,11 @@ from typing import Any
 
 from pydantic_ai.messages import NativeToolReturnPart, ToolReturnPart
 
+from core.chat.chat_store import (
+    ChatStore,
+    StoredChatToolEvent,
+    tool_call_events_are_unambiguous,
+)
 from core.chat.image_storage import (
     ExpiredImageReferences,
     expire_image_references,
@@ -120,6 +125,47 @@ def trim_images(
         if owned_record is None:
             raise ValueError("An image owner does not identify a durable record")
         groups[str(row[3])].append((owned_record, int(row[4])))
+    # A converted checkpoint can still point to a legacy inline canonical row.
+    # Expiring only the checkpoint copy would invalidate its origin fingerprint.
+    # Skip JSON expansion for checkpoints that own no blobs. Legacy replacements
+    # can include large inline originals that are outside the trim inventory.
+    mixed_storage_digests = {
+        str(row[0])
+        for row in conn.execute(
+            """
+            SELECT DISTINCT image.value ->> '$.digest'
+            FROM chat_compaction_checkpoints AS checkpoint
+            JOIN json_each(CASE WHEN EXISTS (
+                SELECT 1 FROM chat_image_owners AS owned
+                WHERE owned.vault_name=checkpoint.vault_name
+                  AND owned.session_id=checkpoint.session_id
+                  AND owned.owner_kind='checkpoint'
+                  AND owned.owner_key=checkpoint.checkpoint_id
+            ) THEN checkpoint.replacement_history_json END) AS replacement
+            JOIN json_each(replacement.value, '$._assistantmd_images.images') AS image
+            JOIN json_each(checkpoint.replacement_source_sequence_indexes_json) AS origin
+            WHERE checkpoint.vault_name=?
+              AND origin.key=replacement.key AND origin.type='integer'
+              AND EXISTS (
+                  SELECT 1 FROM chat_image_owners AS owned
+                  WHERE owned.vault_name=checkpoint.vault_name
+                    AND owned.session_id=checkpoint.session_id
+                    AND owned.owner_kind='checkpoint'
+                    AND owned.owner_key=checkpoint.checkpoint_id
+                    AND owned.digest=image.value ->> '$.digest'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM chat_image_owners AS owned
+                  WHERE owned.vault_name=checkpoint.vault_name
+                    AND owned.session_id=checkpoint.session_id
+                    AND owned.owner_kind='message'
+                    AND owned.owner_key=CAST(origin.value AS TEXT)
+                    AND owned.digest=image.value ->> '$.digest'
+              )
+            """,
+            (vault_name,),
+        )
+    }
     eligible: set[str] = set()
     protected = 0
     fingerprint = hashlib.sha256(json.dumps((vault_name, older_than_days)).encode())
@@ -136,7 +182,7 @@ def trim_images(
             if canonical_dates
             else min(_timestamp(record.created_at) for record, _ in owners)
         )
-        unavailable = any(
+        unavailable = digest in mixed_storage_digests or any(
             record.session not in authorized_sessions
             or record.session in protected_sessions
             for record, _ in owners
@@ -217,11 +263,12 @@ def trim_images(
         )
     # The same immediate transaction protects the second pass. Update each
     # record as it is rewritten instead of buffering the new transcript corpus.
+    declaration_counts: dict[str, dict[str, int]] = {}
     for record in selected_records:
         expired = _expire_record(
             _read_record(conn, vault_name, record), selected_owners[record], removed_at
         )
-        _write_record(conn, vault_name, record, expired)
+        _write_record(conn, vault_name, record, expired, declaration_counts)
         occurrences += sum(value.occurrences for value in expired)
     for digest in eligible:
         conn.execute(
@@ -285,6 +332,7 @@ def _write_record(
     vault_name: str,
     record: _Record,
     expired: tuple[ExpiredImageReferences, ...],
+    declaration_counts: dict[str, dict[str, int]],
 ) -> None:
     table, key, columns = _RECORDS[record.kind]
     assignments = ", ".join(column + "=?" for column in columns)
@@ -298,23 +346,46 @@ def _write_record(
             part = message.parts[part_index]
             if not isinstance(part, ToolReturnPart | NativeToolReturnPart):
                 continue
-            text = render_content_text(part.content)
             events = conn.execute(
-                "SELECT id,result_metadata_json FROM chat_tool_events "
-                "WHERE vault_name=? AND session_id=? AND tool_call_id=? AND event_type IN ('result','overflow_cached')",
+                "SELECT id,tool_name,event_type,created_at,result_metadata_json FROM chat_tool_events "
+                "WHERE vault_name=? AND session_id=? AND tool_call_id=? ORDER BY id LIMIT 3",
                 (vault_name, record.session, part.tool_call_id),
             ).fetchall()
-            for event in events:
-                metadata = json.loads(event[1] or "{}")
-                metadata["image_availability"] = (
-                    "partially_removed"
-                    if part_index in retained_image_parts
-                    else "removed"
+            if (
+                len(events) != 2
+                or events[1]["tool_name"] != part.tool_name
+                or not tool_call_events_are_unambiguous(
+                    [
+                        StoredChatToolEvent(
+                            tool_call_id=part.tool_call_id,
+                            tool_name=event["tool_name"],
+                            event_type=event["event_type"],
+                            created_at=event["created_at"],
+                        )
+                        for event in events
+                    ]
                 )
-                conn.execute(
-                    "UPDATE chat_tool_events SET result_text=?,result_metadata_json=? WHERE id=?",
-                    (text, json.dumps(metadata), event[0]),
+            ):
+                continue
+            # A fork can retain a declaration without copying ambiguous events.
+            # A later invocation can then be the only persisted call/result pair.
+            if record.session not in declaration_counts:
+                declaration_counts[record.session] = (
+                    ChatStore._tool_call_declaration_counts_from_conn(
+                        conn, record.session, vault_name
+                    )
                 )
+            if declaration_counts[record.session].get(part.tool_call_id) != 1:
+                continue
+            result = events[1]
+            metadata = json.loads(result["result_metadata_json"] or "{}")
+            metadata["image_availability"] = (
+                "partially_removed" if part_index in retained_image_parts else "removed"
+            )
+            conn.execute(
+                "UPDATE chat_tool_events SET result_text=?,result_metadata_json=? WHERE id=?",
+                (render_content_text(part.content), json.dumps(metadata), result["id"]),
+            )
         assignments += ", content_text=?"
         parameters.append(extract_role_and_text(message)[1])
     conn.execute(

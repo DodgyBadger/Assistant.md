@@ -108,6 +108,7 @@ async def submit_chat_deferred_review(
         artifact_ref=artifact_ref,
     )
     results = DeferredToolResults(approvals=approvals)
+    pending_review_context = review.review_context
     tools, model, thinking, context_template, chat_mode = _deferred_resume_options(
         review.resume_config,
         artifact_ref=artifact_ref,
@@ -159,6 +160,7 @@ async def submit_chat_deferred_review(
             vault_path=vault_path,
             session_id=session_id,
             review=claimed,
+            pending_review_context=pending_review_context,
             deferred_tool_results=results,
             tools=tools,
             model=model,

@@ -435,6 +435,38 @@ def copy_owner(
     )
 
 
+def copy_message_image_ownership(
+    conn: sqlite3.Connection, source: ImageOwner, target: ImageOwner, encoded: str
+) -> None:
+    """Share just the originals referenced by this stored message."""
+    if source.vault_name != target.vault_name or source.session_id != target.session_id:
+        raise ImageStorageError("Checkpoint images must come from the same chat")
+    if _MANIFEST not in encoded:
+        return
+    manifest = json.loads(encoded).get(_MANIFEST)
+    if manifest is None:
+        return
+    for digest in {entry["digest"] for entry in manifest["images"]}:
+        if (
+            conn.execute(
+                """
+            SELECT 1 FROM chat_image_owners
+            WHERE vault_name=? AND session_id=? AND owner_kind=? AND owner_key=? AND digest=?
+            """,
+                (*source.parameters, digest),
+            ).fetchone()
+            is None
+        ):
+            raise ImageStorageError("Checkpoint source no longer owns its image")
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO chat_image_owners
+            (vault_name,session_id,owner_kind,owner_key,digest) VALUES (?,?,?,?,?)
+            """,
+            (*target.parameters, digest),
+        )
+
+
 IMAGE_REMOVED_NOTICE = (
     "[IMAGE REMOVED] The original was deliberately removed from chat history by "
     "image cleanup and is no longer available in this history. If needed, read it "

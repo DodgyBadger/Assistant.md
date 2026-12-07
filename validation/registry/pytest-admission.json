@@ -182,9 +182,10 @@
     {
       "path": "scenarios/browser/test_multi_delete_browser.py",
       "kind": "behavioral",
-      "sha256": "33885712c14dffd3a17aa5d2005b9cedec3502d92ff1c1d4627ef7b25caa1765",
+      "sha256": "170255029030691fe37af3696fadc48039d50a890d456b8afb8d77ea41d12c3d",
       "tests": [
-        "test_multi_delete_card_reviews_effective_selection_before_deleting"
+        "test_multi_delete_card_reviews_effective_selection_before_deleting",
+        "test_image_capacity_refusal_keeps_review_retry_available"
       ]
     },
     {
@@ -576,7 +577,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_history_compaction.py",
-      "sha256": "7c5d6d0433ba411f8f37eb5993fd0e91eb68abddc1c4523ed9e22e73728bc9ca",
+      "sha256": "055e13d4c597bfaaedeb6b3c49d57d15301a90555d05f2a492a4ebad7855ad71",
       "kind": "behavioral",
       "tests": [
         "test_manual_compaction_and_fork_preserve_history",
@@ -1242,7 +1243,7 @@
     },
     {
       "path": "scenarios/integration/core/test_file_tools.py",
-      "sha256": "bfd8a291eb03af01eaa9c1c2cae7fcda953d5c21c17f7049cfbaa1539c8d3322",
+      "sha256": "c6a55ee40bef52b8c2d9371d46323ec548ffdf673503569168f5b7667960425e",
       "kind": "behavioral",
       "tests": [
         "test_split_file_tool_contract",
@@ -3796,14 +3797,14 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "f217aec61bacb2a5f1919f9776e77d99fc979a4c90324eed62c640ab35b91ff6",
+      "sha256": "733b6263d3e770b9c5bee5d269c07124ad76e09af62fd2fd17e9123afe7f156c",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
       ]
     },
     {
       "path": "scenarios/integration/core/test_chat_image_trim.py",
-      "sha256": "27bc69737b16e2739ae8c0a2bcea7e55d539fc111d241d6688d7279f16c2bd4f",
+      "sha256": "058ffddbbd8395f5cbe34eea7b9e428bbdfc7a6341db588991d1dfad7d2f5c06",
       "kind": "behavioral",
       "tests": [
         "test_image_trim_preserves_history_shared_owners_and_reclaims_disk"

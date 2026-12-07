@@ -273,3 +273,42 @@ async def test_corrupt_image_is_refused_before_model_and_other_files_remain_usab
             for row in metadata
         )
         assert (vault / "images/broken.jpg").read_bytes() == damaged
+
+    from PIL import Image
+
+    from core.runtime.image_memory import bind_image_memory_lease
+
+    # Each file fits on its own. The pair exceeds the available originals budget.
+    with Image.new("RGB", (16, 16)) as pixels:
+        pixels.save(vault / "images/tight-a.jpg", comment=b"a" * 64000)
+        pixels.save(vault / "images/tight-b.jpg", comment=b"b" * 64000)
+    tight_original = (vault / "images/tight-a.jpg").read_bytes()
+    (vault / "images/tight-broken.jpg").write_bytes(tight_original[:-128])
+    app.write(vault, "images/tight.md", "![a](tight-a.jpg)\n\n![b](tight-b.jpg)")
+    assert (
+        app.request(
+            "/api/system/settings/general/image_memory_budget_mb",
+            "PUT",
+            {"value": "129"},
+        ).status_code
+        == 200
+    )
+    tools = BoundFileTools(app, vault)
+    lease = get_runtime_context().image_memory.acquire_sync()
+    try:
+        with bind_image_memory_lease(lease):
+            batch = await tools.call(
+                "file_read", operation="read", path="images/tight.md"
+            )
+            assert batch.metadata["error_type"] == "ImageMemoryCapacityError"
+            invalid = await tools.call(
+                "file_read", operation="read", path="images/tight-broken.jpg"
+            )
+            assert invalid.metadata["error_type"] == "invalid_image"
+            valid = await tools.call(
+                "file_read", operation="read", path="images/tight-a.jpg"
+            )
+            assert valid.metadata["status"] == "completed"
+            assert valid.return_value[1].data == tight_original
+    finally:
+        lease.close()

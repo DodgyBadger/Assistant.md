@@ -110,6 +110,10 @@ class ImageMemoryLease:
         finally:
             self.budget.change_active_decode(self, -decoded_bytes)
 
+    def discard_originals(self, original_bytes: int) -> None:
+        """Release bytes added for a candidate that was discarded."""
+        self.budget.discard_originals(self, original_bytes)
+
     def close(self) -> None:
         self.budget.release(self)
 
@@ -233,6 +237,17 @@ class ImageMemoryBudget:
             )
             decoded = max(decoded_bytes, lease.decoded_bytes)
             self._resize_locked(lease, originals, decoded, lease._active_decode_bytes)
+
+    def discard_originals(self, lease: ImageMemoryLease, original_bytes: int) -> None:
+        with self._lock:
+            if not 0 <= original_bytes <= lease.original_bytes:
+                raise RuntimeError("Unbalanced image original reservation")
+            self._resize_locked(
+                lease,
+                lease.original_bytes - original_bytes,
+                lease.decoded_bytes,
+                lease._active_decode_bytes,
+            )
 
     def change_active_decode(self, lease: ImageMemoryLease, change: int) -> None:
         with self._lock:

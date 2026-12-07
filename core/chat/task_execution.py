@@ -46,6 +46,7 @@ from core.chat.deferred_reviews import (
     has_pending_deferred_review,
     log_deferred_review_created,
     mark_deferred_review_terminal,
+    reopen_deferred_review_after_admission_refusal,
     summarize_deferred_review,
 )
 from core.chat.run_recovery import ChatRecoveryStrategy
@@ -67,7 +68,11 @@ from core.runtime.execution_tasks import (
     chat_session_scope,
     chat_task_label,
 )
-from core.runtime.image_memory import ImageMemoryLease, bind_image_memory_lease
+from core.runtime.image_memory import (
+    ImageMemoryCapacityError,
+    ImageMemoryLease,
+    bind_image_memory_lease,
+)
 from core.runtime.state import get_runtime_context
 from core.runtime.task_runner import (
     ExecutionGatePolicy,
@@ -520,6 +525,7 @@ async def start_deferred_review_resume_task(
     vault_path: str,
     session_id: str,
     review: StoredDeferredReview,
+    pending_review_context: dict[str, Any],
     deferred_tool_results: DeferredToolResults,
     tools: list[str],
     model: str,
@@ -531,10 +537,14 @@ async def start_deferred_review_resume_task(
     """Queue a resumed chat task behind other work in the same session."""
     runtime = get_runtime_context()
     buffer = event_buffer or CHAT_TASK_EVENT_BUFFER
+    review_claim_resolved = False
 
     async def _mark_terminal(
         status: str, error: BaseException | None = None, *, task_id: str
     ) -> None:
+        nonlocal review_claim_resolved
+        if review_claim_resolved:
+            return
         try:
             mark_deferred_review_terminal(
                 vault_name=vault_name,
@@ -547,6 +557,7 @@ async def start_deferred_review_resume_task(
                     else None
                 ),
             )
+            review_claim_resolved = True
         except DeferredReviewError as exc:
             chat_executor.logger.warning(
                 "Deferred review terminal state could not be recorded",
@@ -568,19 +579,47 @@ async def start_deferred_review_resume_task(
 
     async def _run(tracked_task: ExecutionTaskSnapshot) -> None:
         async def _run_in_session_gate() -> None:
+            nonlocal review_claim_resolved
             await runtime.task_coordinator.mark_started(tracked_task.task_id)
-            prepared = await chat_executor._prepare_deferred_review_resume_execution(
-                vault_name=vault_name,
-                vault_path=vault_path,
-                session_id=session_id,
-                tools=tools,
-                model=model,
-                review=review,
-                deferred_tool_results=deferred_tool_results,
-                thinking=thinking,
-                context_template=context_template,
-                chat_mode=chat_mode,
-            )
+            try:
+                prepared = (
+                    await chat_executor._prepare_deferred_review_resume_execution(
+                        vault_name=vault_name,
+                        vault_path=vault_path,
+                        session_id=session_id,
+                        tools=tools,
+                        model=model,
+                        review=review,
+                        deferred_tool_results=deferred_tool_results,
+                        thinking=thinking,
+                        context_template=context_template,
+                        chat_mode=chat_mode,
+                    )
+                )
+            except ImageMemoryCapacityError as exc:
+                message = str(exc)
+                if exc.required_bytes > exc.capacity_bytes:
+                    await _mark_terminal("failed", exc, task_id=tracked_task.task_id)
+                else:
+                    reopen_deferred_review_after_admission_refusal(
+                        vault_name=vault_name,
+                        session_id=session_id,
+                        artifact_ref=review.artifact_ref,
+                        task_id=tracked_task.task_id,
+                        pending_review_context=pending_review_context,
+                        reason=exc.reason,
+                    )
+                    review_claim_resolved = True
+                    message += " Submit your review again when capacity is available."
+                await buffer.append(
+                    tracked_task.task_id,
+                    "error",
+                    _error_event_data(
+                        f"\n\nError: {message}",
+                        classify_exception(exc, phase="preflight").to_metadata(),
+                    ),
+                )
+                raise
             await _run_prepared_chat_stream_task(
                 task=tracked_task,
                 prepared=prepared,

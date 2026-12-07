@@ -27,6 +27,7 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         UserPromptPart,
     )
 
+    from core.chat.image_storage import image_slots
     from core.runtime.state import get_runtime_context
 
     image = BinaryContent.from_path(Path("validation/fixtures/files/test_image.jpg"))
@@ -43,6 +44,17 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
                 ModelResponse(parts=[TextPart(content="Reviewed.")]),
             ],
         )
+    retained_image = BinaryContent(
+        data=image.data + b"recent", media_type=image.media_type
+    )
+    store.add_messages(
+        "oversized",
+        vault.name,
+        [
+            ModelRequest(parts=[UserPromptPart(content=["New turn.", retained_image])]),
+            ModelResponse(parts=[TextPart(content="Recent answer.")]),
+        ],
+    )
     with retry_provider() as server:
         server.mode = "success"
         configure_provider(app, server)
@@ -89,29 +101,28 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
             tool_call_id="capacity-review",
             args={"operation": "write", "path": "Denied.md", "content": "Not written"},
         )
+        review_history = [
+            ModelRequest(parts=[UserPromptPart(content=["Review original.", image])]),
+            ModelResponse(parts=[call]),
+        ]
+        store.ensure_session(
+            "capacity-review", vault.name, owner_principal_id="local-user"
+        )
+        store.add_messages("capacity-review", vault.name, review_history)
         review = create_deferred_review(
             vault_name=vault.name,
             session_id="capacity-review",
             originating_task_id="capacity-origin",
             requests=DeferredToolRequests(approvals=[call]),
-            resume_messages=[
-                ModelRequest(
-                    parts=[UserPromptPart(content=["Review original.", image])]
-                ),
-                ModelResponse(parts=[call]),
-            ],
+            resume_messages=review_history,
             resume_config={"model": "session-ops-model", "tools": ["file_write"]},
         )
+        review_path = f"/api/vaults/{vault.name}/chat/capacity-review/deferred-reviews/{review.artifact_ref}"
+        decision = {
+            "decisions": [{"tool_call_id": "capacity-review", "decision": "deny"}]
+        }
         with image_blob_reads() as reads:
-            refused = await app.request_async(
-                f"/api/vaults/{vault.name}/chat/capacity-review/deferred-reviews/{review.artifact_ref}/submit",
-                "POST",
-                {
-                    "decisions": [
-                        {"tool_call_id": "capacity-review", "decision": "deny"}
-                    ]
-                },
-            )
+            refused = await app.request_async(f"{review_path}/submit", "POST", decision)
             assert refused.status_code == 200, refused.text
             assert (await app.wait_task(refused.json()["task"]["task_id"]))[
                 "status"
@@ -119,23 +130,37 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         assert not reads, "Review resume loaded originals before capacity admission"
         assert not server.requests
         assert not (vault / "Denied.md").exists()
+        assert app.request(review_path).json()["status"] == "failed"
         assert (
             app.request(
-                "/api/system/settings/general/compaction_strategy",
-                "PUT",
-                {"value": "recovery_card"},
-            ).status_code
-            == 200
+                "/api/chat/sessions/capacity-review", params={"vault_name": vault.name}
+            ).json()["pending_review"]
+            is None
         )
+        for key, value in (
+            ("compaction_strategy", "recovery_card"),
+            ("compaction_retained_turns", "1"),
+            ("compaction_author_model", "session-ops-model"),
+        ):
+            assert (
+                app.request(
+                    f"/api/system/settings/general/{key}", "PUT", {"value": value}
+                ).status_code
+                == 200
+            )
         with image_blob_reads() as reads:
             compacted = await app.request_async(
                 "/api/chat/sessions/oversized/compact",
                 "POST",
                 {"vault_name": vault.name},
             )
-        assert compacted.status_code == 413
-        assert compacted.json()["error"] == "ImageMemoryCapacityExceeded"
-        assert not reads, "Compaction loaded originals before capacity admission"
+        assert compacted.status_code == 200, compacted.text
+        assert compacted.json()["status"] == "completed" and not reads
+        assert [
+            item.data
+            for row in store.get_history("oversized", vault.name)
+            for _, _, item in image_slots(row)
+        ] == [retained_image.data]
         assert (
             app.request(
                 "/api/system/settings/general/image_memory_budget_mb",
@@ -144,6 +169,7 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
             ).status_code
             == 200
         )
+        server.requests.clear()
         server.mode = "image_gate"
         first = await app.request_async(
             "/api/chat/tasks",
@@ -339,8 +365,9 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
             },
         )
         assert continued["task"]["status"] == "completed"
-        assert len(server.requests) == before_compaction + 1, (
-            "Automatic compaction sent an author request while its parent held "
-            "the only image workload the allowance could fit"
+        assert len(server.requests) == before_compaction + 2
+        assert not list(image_payloads(server.requests[-1]))
+        assert (
+            store.get_latest_context_checkpoint("pixel-admitted", vault.name)
+            is not None
         )
-        assert store.get_latest_context_checkpoint("pixel-admitted", vault.name) is None

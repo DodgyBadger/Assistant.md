@@ -46,7 +46,7 @@ def read_image_file(
             raise ValueError(
                 f"Image file '{path.name}' changed while preparing the request. Retry the operation."
             )
-        decoded = estimate_image_decode_bytes(source)
+        decoded = estimate_image_decode_bytes(source) if expected_size is None else 0
         with synchronous_image_work(
             size, decoded_bytes=decoded, add_originals=expected_size is None
         ):
@@ -163,7 +163,7 @@ def validate_image_bytes(data: bytes, *, source: str) -> None:
     """Check structure and decode pixels, preserving the original encoded bytes."""
     estimated = estimate_image_decode_bytes(data)
     with (
-        synchronous_image_work(len(data), decoded_bytes=estimated) as lease,
+        synchronous_image_work(len(data)) as lease,
         ExitStack() as decode,
     ):
         if lease is not None:

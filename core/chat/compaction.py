@@ -5,11 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from functools import wraps
 from typing import Any
 
 from pydantic_ai.messages import (
@@ -73,7 +72,6 @@ from core.runtime.execution_tasks import (
     compaction_task_label,
     get_current_execution_task,
 )
-from core.runtime.image_memory import bind_image_memory_lease, image_work_scope
 from core.runtime.state import get_runtime_context
 from core.runtime.task_runner import ExecutionTaskSpec
 from core.settings import (
@@ -376,50 +374,6 @@ async def get_compaction_status(
     )
 
 
-def _compaction_image_bytes(store: ChatStore, session_id: str, vault_name: str) -> int:
-    return sum(
-        row.image_bytes
-        for row in store.get_stored_messages(session_id, vault_name, metadata_only=True)
-    )
-
-
-async def _refresh_compaction_reservation(
-    store: ChatStore, session_id: str, vault_name: str
-) -> None:
-    # Recheck after the history lock: the session may have grown while waiting.
-    async with image_work_scope(
-        _compaction_image_bytes(store, session_id, vault_name),
-        source=(vault_name, session_id),
-    ):
-        pass
-
-
-def _admit_compaction[**P, R](
-    operation: Callable[P, Awaitable[R]],
-) -> Callable[P, Awaitable[R]]:
-    @wraps(operation)
-    async def admitted(*args: P.args, **kwargs: P.kwargs) -> R:
-        session_id, vault_name = kwargs.get("session_id"), kwargs.get("vault_name")
-        store = kwargs.get("store")
-        if not isinstance(session_id, str) or not isinstance(vault_name, str):
-            raise TypeError("Compaction requires a session and vault")
-        if store is None:
-            store = ChatStore()
-        if not isinstance(store, ChatStore):
-            raise TypeError("Compaction requires a chat store")
-        originals = _compaction_image_bytes(store, session_id, vault_name)
-        # Compaction reads a separate snapshot. The caller may still hold its
-        # originals, even when both operations refer to the same session.
-        lease = await get_runtime_context().image_memory.acquire(originals)
-        try:
-            with bind_image_memory_lease(lease, (vault_name, session_id)):
-                return await operation(*args, **kwargs)
-        finally:
-            lease.close()
-
-    return admitted
-
-
 async def run_chat_context_compaction(
     *,
     session_id: str,
@@ -587,7 +541,6 @@ async def compact_chat_context(
     return result
 
 
-@_admit_compaction
 async def compact_chat_history(
     *,
     session_id: str,
@@ -635,15 +588,21 @@ async def compact_chat_history(
             last_message_sequence_index = chat_store.get_highest_message_sequence_index(
                 session_id, vault_name
             )
-            await _refresh_compaction_reservation(chat_store, session_id, vault_name)
-            stored_messages = chat_store.get_stored_messages(session_id, vault_name)
+            stored_messages = chat_store.get_stored_messages(
+                session_id, vault_name, metadata_only=True
+            )
             persist_reasoning = get_persist_model_reasoning_parts()
-            messages = [
-                _message_for_model_history(
-                    row.message, persist_reasoning_parts=persist_reasoning
+            author_rows = [
+                replace(
+                    row,
+                    message=_message_for_model_history(
+                        row.message, persist_reasoning_parts=persist_reasoning
+                    ),
                 )
                 for row in stored_messages
             ]
+            messages = [row.message for row in author_rows]
+            estimate_tokens = stored_history_token_estimator(author_rows)
             integrity = analyze_tool_history(messages)
             if not integrity.ok:
                 logger.warning(
@@ -680,7 +639,7 @@ async def compact_chat_history(
                     source=source,
                 )
 
-            estimated_before = estimate_history_tokens(messages)
+            estimated_before = estimate_tokens(messages)
             trigger, reason = _compaction_trigger_and_reason(source)
             failure_reason = "author_readiness_failed"
             author = evaluate_compaction_author_readiness()
@@ -740,7 +699,7 @@ async def compact_chat_history(
             retained_origins = [
                 message.fork_sequence_index for message in retained_stored_messages
             ]
-            estimated_after = estimate_history_tokens(replacement)
+            estimated_after = estimate_tokens([summary_message, *recent_messages])
             compacted_at = datetime.now(UTC).isoformat()
             compaction_id = uuid.uuid4().hex
             metadata_update = {
@@ -778,6 +737,7 @@ async def compact_chat_history(
                 last_message_sequence_index=last_message_sequence_index,
                 summary_message=summary_message,
                 replacement_history=replacement,
+                retained_messages=retained_stored_messages,
                 replacement_source_sequence_indexes=[None, *retained_origins],
                 metadata=checkpoint_metadata,
                 metadata_update=metadata_update,

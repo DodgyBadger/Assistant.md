@@ -16,8 +16,10 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
 ) -> None:
     vault = app.vault("ImageTrimming")
     await app.start()
+    from pydantic import TypeAdapter
     from pydantic_ai import BinaryContent, DeferredToolRequests, DeferredToolResults
     from pydantic_ai.messages import (
+        ModelMessage,
         ModelRequest,
         ModelResponse,
         SystemPromptPart,
@@ -33,6 +35,7 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
         mark_deferred_review_submitted,
         mark_deferred_review_terminal,
     )
+    from core.chat.image_storage import image_slots
     from core.chat.tool_history import analyze_tool_history
     from core.runtime.state import get_runtime_context
 
@@ -120,6 +123,27 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
             result_text=literal_notice if event_type == "result" else None,
             result_metadata={"status": "completed"} if event_type == "result" else None,
         )
+    store.ensure_session("reused-call-id", vault.name, owner_principal_id="local-user")
+    for content in (["Photo result", old], "Plain text result"):
+        store.add_messages(
+            "reused-call-id",
+            vault.name,
+            [
+                ModelResponse(parts=[ToolCallPart("file_read", {}, "reused-id")]),
+                ModelRequest(parts=[ToolReturnPart("file_read", content, "reused-id")]),
+            ],
+        )
+    # Forks can preserve canonical calls while omitting ambiguous event rows.
+    # Keep one persisted pair, for the later text result only.
+    for event_type in ("call", "result"):
+        store.add_tool_event(
+            session_id="reused-call-id",
+            vault_name=vault.name,
+            tool_call_id="reused-id",
+            tool_name="file_read",
+            event_type=event_type,
+            result_text="Plain text result" if event_type == "result" else None,
+        )
     with store.transaction() as conn:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("UPDATE chat_messages SET created_at='2000-01-01 00:00:00'")
@@ -178,6 +202,38 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
         artifact_ref=reviews[0].artifact_ref,
         status="completed",
     )
+    # Model a legacy canonical row retained in a newer, BLOB-backed checkpoint.
+    inline = BinaryContent(data=original + b"legacy", media_type="image/jpeg")
+    legacy_message = ModelRequest(parts=[UserPromptPart(content=["Legacy", inline])])
+    store.ensure_session("legacy", vault.name, owner_principal_id="local-user")
+    store.add_messages("legacy", vault.name, [legacy_message])
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE chat_messages SET message_json=? WHERE vault_name=? AND session_id='legacy'",
+            (TypeAdapter(ModelMessage).dump_json(legacy_message).decode(), vault.name),
+        )
+        conn.execute(
+            "DELETE FROM chat_image_owners WHERE vault_name=? AND session_id='legacy'",
+            (vault.name,),
+        )
+    store.add_context_checkpoint(
+        session_id="legacy",
+        vault_name=vault.name,
+        checkpoint_id="legacy-checkpoint",
+        checkpoint_kind="recovery_card",
+        source="validation",
+        message_count_before=1,
+        last_message_sequence_index=0,
+        summary_message=summary,
+        replacement_history=[summary, legacy_message],
+        replacement_source_sequence_indexes=[None, 0],
+    )
+    with store.transaction() as conn:
+        conn.execute(
+            "UPDATE chat_compaction_checkpoints SET created_at='2000-01-01 00:00:00' "
+            "WHERE vault_name=? AND checkpoint_id='legacy-checkpoint'",
+            (vault.name,),
+        )
     backup = app.request(
         "/api/system/databases/backup", "POST", {"database": "chat_sessions"}
     )
@@ -191,7 +247,7 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
     assert estimate["eligible_originals"] == 1 and estimate["reclaimable_bytes"] == len(
         old.data
     )
-    assert estimate["protected_originals"] == 2 and not reads
+    assert estimate["protected_originals"] == 3 and not reads
     # A new owner invalidates the exact preview even when it copies old timestamps.
     store.fork_session(
         source_session_id="old",
@@ -217,6 +273,8 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
         )
     assert trimmed.status_code == 200, trimmed.text
     assert trimmed.json()["removed_bytes"] == len(old.data) and not reads
+    retained_legacy = store.get_history("legacy", vault.name)[-1]
+    assert [image.data for _, _, image in image_slots(retained_legacy)] == [inline.data]
     for session in ("old", "fork", "another-fork"):
         history = store.get_history(session, vault.name)
         assert store.get_session(session, vault.name) is not None
@@ -252,6 +310,14 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
     ).json()
     assert unrelated_tool["result_text"] == literal_notice
     assert "image_availability" not in unrelated_tool["result_metadata"]
+    assert [
+        event.result_text
+        for event in store.get_tool_events("reused-call-id", vault.name)
+        if event.event_type == "result"
+    ] == ["Plain text result"]
+    assert "[IMAGE REMOVED]" in str(
+        store.get_history("reused-call-id", vault.name)[1].parts[0].content
+    )
 
     mixed_tool = app.request(
         "/api/chat/sessions/reuse-old/tools/read-original",
@@ -328,7 +394,7 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
         store.get_history("fork", vault.name)[1].parts[0].content
     )
     with sqlite3.connect(backup_path) as conn:
-        assert conn.execute("SELECT count(*) FROM chat_image_blobs").fetchone()[0] == 3
+        assert conn.execute("SELECT count(*) FROM chat_image_blobs").fetchone()[0] == 4
     assert backup_path.exists()
 
     purged = await app.request_async(

@@ -33,7 +33,6 @@ from core.utils.image_inputs import build_image_tool_payload
 from core.utils.image_validation import (
     ImageFileTooLargeError,
     InvalidImageError,
-    read_image_content,
 )
 from core.vault_state.activity import recorded_vault_activity
 from core.vault_state.file_mutations import (
@@ -1514,7 +1513,9 @@ def _read_existing_vault_file_operation(
         and SUPPORTED_READ_FILE_TYPES.get(extension) == "image"
     ):
         try:
-            binary_content = read_image_content(target.full_path)
+            payload = build_image_tool_payload(
+                image_path=target.full_path, vault_path=str(vault_path)
+            )
         except ImageFileTooLargeError as exc:
             image_size_bytes = exc.size_bytes
             return _operation_result(
@@ -1533,12 +1534,6 @@ def _read_existing_vault_file_operation(
                     "size_bytes": image_size_bytes,
                     **target.requested_path_metadata,
                 },
-            )
-        try:
-            payload = build_image_tool_payload(
-                image_path=target.full_path,
-                vault_path=str(vault_path),
-                image_blob=binary_content,
             )
         except InvalidImageError as exc:
             raise VaultFileOperationRejected(

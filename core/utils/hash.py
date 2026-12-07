@@ -18,12 +18,25 @@ def hash_bytes(content: bytes, length: int | None = 16) -> str:
     return _truncate_digest(digest, length)
 
 
-def hash_file_bytes(path: str | Path, length: int | None = 16) -> str:
+def hash_file_bytes(
+    path: str | Path, length: int | None = 16, *, expected_size: int | None = None
+) -> str:
     """Create a SHA256 hash for a file's raw bytes via streaming read."""
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
+        if expected_size is None:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        else:
+            remaining = expected_size
+            while remaining > 0:
+                chunk = handle.read(min(remaining, 64 * 1024))
+                if not chunk:
+                    break
+                digest.update(chunk)
+                remaining -= len(chunk)
+            if remaining or handle.read(1):
+                raise ValueError(f"File '{Path(path).name}' changed while being read.")
     return _truncate_digest(digest.hexdigest(), length)
 
 

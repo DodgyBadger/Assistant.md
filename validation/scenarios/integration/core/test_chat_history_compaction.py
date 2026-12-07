@@ -127,9 +127,7 @@ async def test_manual_compaction_and_fork_preserve_history(app: Application) -> 
                     "focus": "Keep decisions and tool outcomes.",
                 },
             )
-        assert (
-            len(compaction_reads) == 1
-        ), "Compaction should hydrate each distinct retained original once"
+        assert not compaction_reads, "Recovery-card compaction loaded an image original"
         assert response.status_code == 200, response.text
         result = response.json()
         assert (

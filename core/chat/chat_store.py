@@ -24,11 +24,11 @@ from pydantic_core import to_jsonable_python
 
 from core.chat.image_storage import (
     ImageOwner,
+    copy_message_image_ownership,
     copy_owner,
     decode_message,
     decode_messages,
     encode_message,
-    encode_messages,
     inspect_message,
     metadata_fingerprint,
     metadata_message,
@@ -1522,7 +1522,11 @@ class ChatStore:
                 SELECT json_extract(part.value, '$.tool_call_id') AS tool_call_id,
                        COUNT(*) AS declaration_count
                 FROM chat_messages AS message,
-                     json_each(message.message_json, '$.parts') AS part
+                     json_each(
+                         CASE WHEN message.message_type = 'ModelResponse'
+                              THEN message.message_json END,
+                         '$.parts'
+                     ) AS part
                 WHERE message.session_id = ?
                   AND message.vault_name = ?
                   AND json_extract(part.value, '$.part_kind') = 'tool-call'
@@ -2086,6 +2090,7 @@ class ChatStore:
         last_message_sequence_index: int,
         summary_message: ModelMessage,
         replacement_history: list[ModelMessage],
+        retained_messages: Sequence[StoredChatMessage] = (),
         replacement_source_sequence_indexes: list[int | None] | None = None,
         metadata: dict[str, Any] | None = None,
         metadata_update: dict[str, Any] | None = None,
@@ -2102,6 +2107,7 @@ class ChatStore:
             last_message_sequence_index=last_message_sequence_index,
             summary_message=summary_message,
             replacement_history=replacement_history,
+            retained_messages=retained_messages,
             replacement_source_sequence_indexes=(replacement_source_sequence_indexes),
             metadata=metadata,
             metadata_update=metadata_update,
@@ -2120,6 +2126,7 @@ class ChatStore:
         last_message_sequence_index: int,
         summary_message: ModelMessage,
         replacement_history: list[ModelMessage],
+        retained_messages: Sequence[StoredChatMessage] = (),
         replacement_source_sequence_indexes: list[int | None] | None = None,
         metadata: dict[str, Any] | None = None,
         metadata_update: dict[str, Any] | None = None,
@@ -2169,6 +2176,24 @@ class ChatStore:
                 )
                 for index, message in enumerate(replacement_history)
             ]
+            owner = ImageOwner(vault_name, session_id, "checkpoint", checkpoint_id)
+            summary_json = encode_message(conn, owner, summary_message)
+            if len(retained_messages) > len(replacement_history):
+                raise ValueError(
+                    "Retained checkpoint messages exceed replacement history"
+                )
+            prefix_length = len(replacement_history) - len(retained_messages)
+            replacement_json = [
+                encode_message(conn, owner, message)
+                for message in replacement_history[:prefix_length]
+            ]
+            for row in retained_messages:
+                if row._image_owner is None:
+                    raise ValueError("Retained checkpoint message has no storage owner")
+                copy_message_image_ownership(
+                    conn, row._image_owner, owner, row.message_json
+                )
+                replacement_json.append(row.message_json)
             if replacement_source_sequence_indexes is not None:
                 self._validate_checkpoint_replacement_origins(
                     conn,
@@ -2177,6 +2202,8 @@ class ChatStore:
                     messages=replacement_history,
                     origins=replacement_source_sequence_indexes,
                     last_message_sequence_index=last_message_sequence_index,
+                    metadata_only=True,
+                    replacement_json=replacement_json,
                 )
             conn.execute(
                 """
@@ -2202,16 +2229,8 @@ class ChatStore:
                     checkpoint_kind,
                     message_count_before,
                     last_message_sequence_index,
-                    encode_message(
-                        conn,
-                        ImageOwner(vault_name, session_id, "checkpoint", checkpoint_id),
-                        summary_message,
-                    ),
-                    encode_messages(
-                        conn,
-                        ImageOwner(vault_name, session_id, "checkpoint", checkpoint_id),
-                        replacement_history,
-                    ),
+                    summary_json,
+                    "[" + ",".join(replacement_json) + "]",
                     (
                         None
                         if replacement_source_sequence_indexes is None

@@ -125,6 +125,16 @@
                     const reopenToolCallId = chatRendering.getActiveToolDetailId();
                     await callbacks.loadSession(state.sessionId, { reopenToolCallId });
                 }
+                const reviewRef = started.artifact_ref || started.task?.metadata?.deferred_review_artifact_ref;
+                const reviewError = assistantMessage.errorMessages.at(-1);
+                const pendingReviewRef = state.pendingDeferredReview?.artifact_ref;
+                if (reviewRef && reviewError
+                    && state.sessionId === sessionId && elements.vaultSelector?.value === vault
+                    && state.activeChatAbortController === abortController
+                    && (!pendingReviewRef || pendingReviewRef === reviewRef)) {
+                    // The reload replaces the stream, so restore the review attempt's error.
+                    chatRendering.addMessage('error', reviewError.trim());
+                }
             }
             if (streamResult.finished && streamResult.finishReason === 'stop'
                 && state.sessionId === sessionId && elements.vaultSelector?.value === vault
