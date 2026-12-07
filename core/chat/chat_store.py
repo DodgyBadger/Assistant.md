@@ -300,6 +300,7 @@ class ChatStore:
         cache = image_cache if image_cache is not None else {}
         conn = self._connect()
         try:
+            conn.execute("BEGIN")
             hydrated = []
             for row in messages:
                 if row._image_owner is None:
@@ -328,6 +329,7 @@ class ChatStore:
         if connection is None:
             conn = self._connect()
             try:
+                conn.execute("BEGIN")
                 return self._fetch_raw_messages_from_conn(
                     conn,
                     session_id=session_id,
@@ -2256,6 +2258,8 @@ class ChatStore:
         _validate_history_mode(mode)
         conn = connection or self._connect()
         try:
+            if connection is None:
+                conn.execute("BEGIN")
             if mode == "raw":
                 return self._fetch_raw_messages_from_conn(
                     conn,

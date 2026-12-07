@@ -433,3 +433,58 @@ def copy_owner(
         WHERE vault_name=? AND session_id=? AND owner_kind=? AND owner_key=?""",
         (*target.parameters, *source.parameters),
     )
+
+
+IMAGE_REMOVED_NOTICE = (
+    "[IMAGE REMOVED] The original was deliberately removed from chat history by "
+    "image cleanup and is no longer available in this history. If needed, read it "
+    "again from the vault or ask the user to upload it again."
+)
+
+
+def expire_image_references(
+    encoded: str, digests: set[str], *, removed_at: str
+) -> tuple[str, int, set[str]]:
+    """Replace owned image occurrences with durable notices without reading originals."""
+    if _MANIFEST not in encoded:
+        return encoded, 0, set()
+    parsed = json.loads(encoded)
+    payloads = parsed if isinstance(parsed, list) else [parsed]
+    removed = 0
+    removed_digests: set[str] = set()
+    for payload in payloads:
+        if not isinstance(payload, dict) or _MANIFEST not in payload:
+            continue
+        manifest = payload[_MANIFEST]
+        if manifest.get("version") != 1 or not isinstance(manifest.get("images"), list):
+            raise ImageStorageError("Invalid image manifest during cleanup")
+        retained = []
+        tombstones = list(manifest.get("removed_images", []))
+        for entry in manifest["images"]:
+            if entry["digest"] not in digests:
+                retained.append(entry)
+                continue
+            value = _slot(payload, entry)
+            if value["data"] != {"assistantmd_image": entry["digest"]}:
+                raise ImageStorageError("Image manifest does not match content")
+            part = payload["parts"][entry["part"]]
+            if part["part_kind"] == "file":
+                payload["parts"][entry["part"]] = {
+                    "part_kind": "text",
+                    "content": IMAGE_REMOVED_NOTICE,
+                }
+            elif entry["item"] is None:
+                part["content"] = IMAGE_REMOVED_NOTICE
+            else:
+                part["content"][entry["item"]] = IMAGE_REMOVED_NOTICE
+            tombstones.append({**entry, "removed_at": removed_at})
+            removed += 1
+            removed_digests.add(entry["digest"])
+        manifest["images"] = retained
+        if tombstones:
+            manifest["removed_images"] = tombstones
+    return (
+        (to_json(parsed).decode(), removed, removed_digests)
+        if removed
+        else (encoded, 0, set())
+    )

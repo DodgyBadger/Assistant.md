@@ -853,6 +853,25 @@
                         </div>
                         <div class="bg-app-elevated border border-border-primary rounded-md p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
                             <div class="space-y-1">
+                                <div class="text-sm font-medium text-txt-primary">Trim Chat Images</div>
+                                <div class="text-xs text-txt-secondary">Remove old image originals while keeping chats and text. Newer uses, active work and pending reviews protect shared images. Removed originals must be read from the vault or uploaded again if needed. Existing backups keep their copies. Older inline-image history is excluded.</div>
+                                <div class="text-xs text-txt-secondary">Preview before trimming. Compact chat storage afterward to reclaim disk space; compaction affects the whole chat database and requires idle work and temporary free disk space. Database backup controls are available above.</div>
+                            </div>
+                            <div class="flex flex-col md:items-end gap-2">
+                                <div class="flex flex-wrap gap-2">
+                                    <select id="image-trim-vault" aria-label="Image cleanup vault" class="px-2 py-1.5 text-sm bg-app-card border border-border-primary rounded-md text-txt-primary focus:outline-none focus:ring-2 focus:ring-accent"><option value="">Select vault…</option></select>
+                                    <select id="image-trim-age" aria-label="Image attachment age" class="px-2 py-1.5 text-sm bg-app-card border border-border-primary rounded-md text-txt-primary focus:outline-none focus:ring-2 focus:ring-accent">
+                                        <option value="7">Older than 7 days</option><option value="30" selected>Older than 30 days</option><option value="90">Older than 90 days</option><option value="">All images</option>
+                                    </select>
+                                    <button id="image-trim-preview" type="button" class="ui-icon-button" data-icon="eye" data-icon-label="Preview image cleanup"></button>
+                                    <button id="image-trim-apply" type="button" class="ui-icon-button is-primary" data-icon="shredder" data-icon-label="Trim images" disabled></button>
+                                    <button id="image-trim-compact" type="button" class="ui-icon-button" data-icon="database" data-icon-label="Compact chat database"></button>
+                                </div>
+                                <div id="image-trim-feedback" class="text-sm text-txt-secondary" role="status" aria-live="polite"></div>
+                            </div>
+                        </div>
+                        <div class="bg-app-elevated border border-border-primary rounded-md p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                            <div class="space-y-1">
                                 <div class="text-sm font-medium text-txt-primary">Purge Chat Sessions</div>
                                 <div class="text-xs text-txt-secondary">
                                     Remove old chat sessions and their transcript files from the selected vault.

@@ -90,6 +90,60 @@
         });
     }
 
+    let imageTrimPreview = null;
+    let imageTrimBusy = false;
+
+    function updateImageTrimControls() {
+        const selected = !!elements.imageTrimVault?.value;
+        if (elements.imageTrimPreview) elements.imageTrimPreview.disabled = imageTrimBusy || !selected;
+        if (elements.imageTrimApply) elements.imageTrimApply.disabled = imageTrimBusy || !imageTrimPreview?.eligible_originals;
+        if (elements.imageTrimCompact) elements.imageTrimCompact.disabled = imageTrimBusy;
+        if (elements.imageTrimVault) elements.imageTrimVault.disabled = imageTrimBusy;
+        if (elements.imageTrimAge) elements.imageTrimAge.disabled = imageTrimBusy;
+    }
+
+    function resetImageTrimPreview() {
+        imageTrimPreview = null;
+        setStatus(elements.imageTrimFeedback, '', 'info');
+        updateImageTrimControls();
+    }
+
+    async function loadImageTrimVaults() {
+        await loadVaultOptions(elements.imageTrimVault);
+        resetImageTrimPreview();
+    }
+
+    async function handleImageTrim(operation) {
+        if (imageTrimBusy) return;
+        const compact = operation === 'compact';
+        const applying = operation === 'trim';
+        const vault = elements.imageTrimVault?.value;
+        if (!compact && !vault) return;
+        if (applying && !imageTrimPreview?.eligible_originals) return;
+        if (applying && !confirm(`Remove ${imageTrimPreview.eligible_originals} image original(s) from vault "${vault}"? Chats stay, but removed images must be uploaded again. Existing backups are unchanged.`)) return;
+        if (compact && !confirm('Compact the whole chat database to reclaim unused disk space? Wait for active work to finish and ensure temporary disk space is available. Backups are unchanged.')) return;
+        imageTrimBusy = true;
+        updateImageTrimControls();
+        setStatus(elements.imageTrimFeedback, compact ? 'Compacting chat storage…' : applying ? 'Trimming image originals…' : 'Previewing image cleanup…', 'info');
+        try {
+            const age = elements.imageTrimAge?.value;
+            const response = await fetch(compact ? 'api/chat/images/compact' : 'api/chat/images/trim', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(compact ? {} : { vault_name: vault, older_than_days: age ? parseInt(age, 10) : null, dry_run: !applying, preview_token: applying ? imageTrimPreview.preview_token : null }),
+            });
+            const result = await safeJson(response);
+            if (!response.ok) throw new Error(result?.message || `HTTP ${response.status}`);
+            imageTrimPreview = (!compact && !applying) ? result : null;
+            setStatus(elements.imageTrimFeedback, result.message, 'success');
+        } catch (error) {
+            imageTrimPreview = null;
+            setStatus(elements.imageTrimFeedback, `Image maintenance failed: ${error.message}`, 'error');
+        } finally {
+            imageTrimBusy = false;
+            updateImageTrimControls();
+        }
+    }
+
     async function loadPurgeSessionsVaults() {
         await loadVaultOptions(elements.purgeSessionsVault);
     }
@@ -555,6 +609,9 @@
         loadSystemDatabases,
         handleDatabaseBackup,
         loadVaultOptions,
+        loadImageTrimVaults,
+        resetImageTrimPreview,
+        handleImageTrim,
         loadPurgeSessionsVaults,
         loadCleanupGoalsVaults,
         handlePurgeSessions,

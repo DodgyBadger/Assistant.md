@@ -227,13 +227,14 @@
     },
     {
       "path": "scenarios/browser/test_system_surfaces.py",
-      "sha256": "6ad2871dd05dc1dfb885bc798a39c5816268ece870e051f0386e13b84c41eecb",
+      "sha256": "d48fe7373adfba5c6a3ceffd287734232978e7147f525dc5c6192d31f5296001",
       "kind": "behavioral",
       "tests": [
         "test_google_capability_changes_must_be_saved_before_authorization",
         "test_connected_readonly_google_grant_shows_draft_reauthorization_warning",
         "test_system_sections_load_while_unrelated_status_response_is_delayed",
-        "test_activity_metadata_is_expandable_complete_and_escaped"
+        "test_activity_metadata_is_expandable_complete_and_escaped",
+        "test_image_cleanup_controls_preserve_chat_and_expose_removal"
       ]
     },
     {
@@ -3795,9 +3796,17 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "d309b07cb394c13cce484c40e15400d8a6d8da8d48626c64ffcd44091c8671d5",
+      "sha256": "4f72f89f5169b06ba4dceedae1efe1078007b8cbe89414da4e8a006325314ba5",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
+      ]
+    },
+    {
+      "path": "scenarios/integration/core/test_chat_image_trim.py",
+      "sha256": "5bb3c0bcfb0256e6c62a2a6b5f9741d8e251a1b9d09ff50d9d1804d270ce018f",
+      "kind": "behavioral",
+      "tests": [
+        "test_image_trim_preserves_history_shared_owners_and_reclaims_disk"
       ]
     }
   ]

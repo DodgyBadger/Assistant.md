@@ -69,6 +69,12 @@
         elements.systemMigrationsFeedback = document.getElementById('system-migrations-feedback');
         elements.refreshSystemMigrationsBtn = document.getElementById('refresh-system-migrations');
         elements.runSystemMigrationsBtn = document.getElementById('run-system-migrations');
+        elements.imageTrimVault = document.getElementById('image-trim-vault');
+        elements.imageTrimAge = document.getElementById('image-trim-age');
+        elements.imageTrimPreview = document.getElementById('image-trim-preview');
+        elements.imageTrimApply = document.getElementById('image-trim-apply');
+        elements.imageTrimCompact = document.getElementById('image-trim-compact');
+        elements.imageTrimFeedback = document.getElementById('image-trim-feedback');
         elements.purgeSessionsVault = document.getElementById('purge-sessions-vault');
         elements.purgeSessionsAge = document.getElementById('purge-sessions-age');
         elements.purgeSessionsBtn = document.getElementById('purge-sessions-btn');
@@ -158,6 +164,11 @@
         elements.refreshSystemJobsBtn?.addEventListener('click', actions.loadSystemJobs);
         elements.refreshSystemMigrationsBtn?.addEventListener('click', actions.loadSystemMigrations);
         elements.runSystemMigrationsBtn?.addEventListener('click', actions.handleRunSystemMigrations);
+        elements.imageTrimVault?.addEventListener('change', actions.resetImageTrimPreview);
+        elements.imageTrimAge?.addEventListener('change', actions.resetImageTrimPreview);
+        elements.imageTrimPreview?.addEventListener('click', () => actions.handleImageTrim('preview'));
+        elements.imageTrimApply?.addEventListener('click', () => actions.handleImageTrim('trim'));
+        elements.imageTrimCompact?.addEventListener('click', () => actions.handleImageTrim('compact'));
         elements.purgeSessionsBtn?.addEventListener('click', actions.handlePurgeSessions);
         elements.cleanupGoalsBtn?.addEventListener('click', actions.handleCleanupGoals);
 
@@ -199,6 +210,7 @@
             ['database backups', () => actions.loadSystemDatabases()],
             ['system migrations', () => actions.loadSystemMigrations()],
             ['import vaults', () => actions.loadImportVaults()],
+            ['image-trim vaults', () => actions.loadImageTrimVaults()],
             ['session-purge vaults', () => actions.loadPurgeSessionsVaults()],
             ['goal-cleanup vaults', () => actions.loadCleanupGoalsVaults()],
         ]);

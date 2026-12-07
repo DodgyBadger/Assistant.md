@@ -33,6 +33,10 @@ _current_lease: ContextVar[ImageMemoryLease | None] = ContextVar(
 )
 
 
+class ImageMaintenanceBusy(RuntimeError):
+    """Image maintenance requires all resident image work to finish first."""
+
+
 class ImageMemoryCapacityError(ValueError):
     """The selected image workload cannot currently fit the configured allowance."""
 
@@ -105,6 +109,7 @@ class ImageMemoryBudget:
         self._limit = limit
         self._lock = threading.Lock()
         self._used = 0
+        self._maintenance = False
         self._waiters: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
 
     async def acquire(
@@ -126,7 +131,9 @@ class ImageMemoryBudget:
                                 required=required,
                                 capacity=capacity,
                             )
-                        if required == 0 or self._used + required <= capacity:
+                        if not self._maintenance and (
+                            required == 0 or self._used + required <= capacity
+                        ):
                             self._used += required
                             return ImageMemoryLease(
                                 self,
@@ -170,7 +177,11 @@ class ImageMemoryBudget:
         required = _working_bytes(original_bytes, decoded_bytes)
         with self._lock:
             capacity = self._limit()
-            if required > capacity or self._used + required > capacity:
+            if (
+                self._maintenance
+                or required > capacity
+                or self._used + required > capacity
+            ):
                 raise ImageMemoryCapacityError(
                     reason=(
                         "workload_too_large" if required > capacity else "capacity_busy"
@@ -198,7 +209,11 @@ class ImageMemoryBudget:
             if increase <= 0:
                 return
             capacity = self._limit()
-            if required > capacity or self._used + increase > capacity:
+            if (
+                self._maintenance
+                or required > capacity
+                or self._used + increase > capacity
+            ):
                 raise ImageMemoryCapacityError(
                     reason="run_growth_capacity", required=required, capacity=capacity
                 )
@@ -233,11 +248,30 @@ class ImageMemoryBudget:
             if lease._holds == 0:
                 self._release_locked(lease)
 
+    @contextmanager
+    def maintenance(self) -> Iterator[None]:
+        """Exclude new admission without holding a thread lock across database work."""
+        with self._lock:
+            if self._maintenance or self._used:
+                raise ImageMaintenanceBusy(
+                    "Wait for active image work to finish, then retry cleanup."
+                )
+            self._maintenance = True
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._maintenance = False
+                self._wake_waiters_locked()
+
     def _release_locked(self, lease: ImageMemoryLease) -> None:
         lease.active = False
         self._used -= lease.reserved_bytes
         if lease.reserved_bytes:
             _observe("image_memory_released", reserved_bytes=lease.reserved_bytes)
+        self._wake_waiters_locked()
+
+    def _wake_waiters_locked(self) -> None:
         for event, loop in self._waiters.items():
             if not loop.is_closed():
                 loop.call_soon_threadsafe(event.set)

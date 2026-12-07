@@ -62,6 +62,11 @@ from .exceptions import (
     APIException,
     ChatSessionVaultMismatchError,
 )
+from .image_trim_models import (
+    ImageDatabaseCompactResponse,
+    ImageTrimRequest,
+    ImageTrimResponse,
+)
 from .models import (
     CachePurgeResponse,
     ChatHistoryCompactionRequest,
@@ -287,6 +292,7 @@ from .services.google_connections import (
     update_google_connection,
     update_google_connection_by_id,
 )
+from .services.image_retention import compact_chat_image_database, trim_chat_images
 from .services.mcp import (
     clear_mcp_credential,
     complete_mcp_oauth,
@@ -2836,6 +2842,24 @@ async def compact_chat_history_endpoint(
         )
     except Exception as e:
         return create_error_response(e)
+
+
+@router.post("/chat/images/trim", response_model=ImageTrimResponse)
+async def trim_chat_images_endpoint(
+    request: ImageTrimRequest,
+) -> ImageTrimResponse | JSONResponse:
+    try:
+        return await trim_chat_images(request)
+    except Exception as exc:
+        return create_error_response(exc)
+
+
+@router.post("/chat/images/compact", response_model=ImageDatabaseCompactResponse)
+async def compact_chat_images_endpoint() -> ImageDatabaseCompactResponse | JSONResponse:
+    try:
+        return await compact_chat_image_database()
+    except Exception as exc:
+        return create_error_response(exc)
 
 
 @router.post("/chat/sessions/purge", response_model=ChatSessionsPurgeResponse)

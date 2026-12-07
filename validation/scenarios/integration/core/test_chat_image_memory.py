@@ -160,6 +160,19 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         assert await asyncio.to_thread(server.started.wait, 10)
         from validation.support.chat.chat_surface_journeys import multipart_image_upload
 
+        maintenance = {"vault_name": vault.name, "older_than_days": None}
+        preview = await app.request_async("/api/chat/images/trim", "POST", maintenance)
+        assert preview.status_code == 200
+        busy = await app.request_async(
+            "/api/chat/images/trim",
+            "POST",
+            {
+                **maintenance,
+                "dry_run": False,
+                "preview_token": preview.json()["preview_token"],
+            },
+        )
+        assert busy.status_code == 409, "Cleanup raced active image work"
         staged_checkpoint = app.events.checkpoint()
         queued = await asyncio.to_thread(
             multipart_image_upload, app, vault.name, "uploaded-waiting", image.data

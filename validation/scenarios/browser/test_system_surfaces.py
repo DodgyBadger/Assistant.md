@@ -148,3 +148,73 @@ async def test_activity_metadata_is_expandable_complete_and_escaped(browser_app,
     await detail.locator("summary").click()
     await expect(detail.locator("pre")).to_have_text(long)
     assert await ui.locator("script#injected-script").count() == 0
+
+
+async def test_image_cleanup_controls_preserve_chat_and_expose_removal(browser_app, ui):
+    from pathlib import Path
+
+    from pydantic_ai import BinaryContent
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+    from core.runtime.state import get_runtime_context
+
+    store = get_runtime_context().chat_store
+    vault = browser_app.vault.name
+    store.ensure_session("trim-ui", vault, owner_principal_id="local-user")
+    store.add_messages(
+        "trim-ui",
+        vault,
+        [
+            ModelRequest(
+                parts=[
+                    UserPromptPart(
+                        content=[
+                            "Keep this text.",
+                            BinaryContent.from_path(
+                                Path("validation/fixtures/files/test_image.jpg")
+                            ),
+                        ]
+                    )
+                ]
+            )
+        ],
+    )
+    await ui.goto(browser_app.url)
+    await ui.get_by_role("button", name="System", exact=True).click()
+    await ui.locator("#config-misc-section > summary").click()
+    await ui.get_by_label("Image cleanup vault").select_option(vault)
+    await ui.get_by_label("Image attachment age").select_option("")
+    await expect(
+        ui.get_by_role("button", name="Trim images", exact=True)
+    ).to_be_disabled()
+    await ui.get_by_role("button", name="Preview image cleanup", exact=True).click()
+    await expect(
+        ui.get_by_role("button", name="Trim images", exact=True)
+    ).to_be_enabled()
+    assert (
+        store.get_stored_messages("trim-ui", vault, metadata_only=True)[0].image_bytes
+        > 0
+    )
+    # Selecting another age invalidates the previously approved target set.
+    await ui.get_by_label("Image attachment age").select_option("30")
+    await expect(
+        ui.get_by_role("button", name="Trim images", exact=True)
+    ).to_be_disabled()
+    await ui.get_by_label("Image attachment age").select_option("")
+    await ui.get_by_role("button", name="Preview image cleanup", exact=True).click()
+    await expect(
+        ui.get_by_role("button", name="Trim images", exact=True)
+    ).to_be_enabled()
+    ui.once("dialog", lambda dialog: dialog.accept())
+    async with ui.expect_response(
+        lambda response: response.url.endswith("/api/chat/images/trim")
+        and response.request.post_data_json.get("dry_run") is False
+    ) as applied:
+        await ui.get_by_role("button", name="Trim images", exact=True).click()
+    assert (await applied.value).status == 200
+    assert store.get_session("trim-ui", vault) is not None
+    message = store.get_history("trim-ui", vault)[0].parts[0].content
+    assert message[0] == "Keep this text." and message[1].startswith("[IMAGE REMOVED]")
+    await expect(
+        ui.get_by_role("button", name="Trim images", exact=True)
+    ).to_be_disabled()
