@@ -168,15 +168,19 @@ class PreparedChatExecution:
         """Return whether this run exposes built-in or MCP tools."""
         return bool(self.tools) or self.has_mcp_tools or self.has_advanced_shell
 
-    async def close(self) -> None:
-        """Release execution-scoped catalog and image-memory leases."""
+    async def close(self, *, keep_image_memory: bool = False) -> None:
+        """Close external tools, optionally retaining images for owned recovery."""
+        release_images = not keep_image_memory
         try:
             if self.mcp_snapshot is not None:
                 snapshot = self.mcp_snapshot
                 self.mcp_snapshot = None
                 await snapshot.close()
+        except BaseException:
+            release_images = True
+            raise
         finally:
-            if self.image_memory_lease is not None:
+            if release_images and self.image_memory_lease is not None:
                 self.image_memory_lease.close()
                 self.image_memory_lease = None
 

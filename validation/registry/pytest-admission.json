@@ -770,7 +770,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_transactional_rollback_restart.py",
-      "sha256": "99e3ae3b4e60ff332a5f5d095d822450f37c36070a4cba7f095f1732fbf62d03",
+      "sha256": "8f2796775238fc4460d0d2b14827eaea2cb220a7898a013a1e14e4d7287fcf3b",
       "kind": "behavioral",
       "tests": [
         "test_transactional_http_failure_rolls_back_before_restart_or_refuses"

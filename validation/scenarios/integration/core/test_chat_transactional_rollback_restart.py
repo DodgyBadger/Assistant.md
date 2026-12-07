@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from validation.support.application import Application
@@ -44,6 +46,20 @@ async def test_transactional_http_failure_rolls_back_before_restart_or_refuses(
     with rollback_restart_server(
         app, target, always_fail=case == "budget_exhausted"
     ) as server:
+        image = Path("validation/fixtures/files/test_image.jpg").read_bytes()
+        (vault / "restart-original.jpg").write_bytes(image)
+        assert (
+            app.request(
+                "/api/system/models/code-tool-model",
+                "PUT",
+                {
+                    "provider": "code-tool-provider",
+                    "model_string": "code-tool-model",
+                    "capabilities": ["text", "vision"],
+                },
+            ).status_code
+            == 200
+        )
         result = await chat_with_redirects(
             app,
             {
@@ -52,6 +68,7 @@ async def test_transactional_http_failure_rolls_back_before_restart_or_refuses(
                 "prompt": "Run the configured transactional workload once and report the result.",
                 "model": "code-tool-model",
                 "context_template": "full_history.md",
+                "image_paths": ["restart-original.jpg"],
             },
         )
         redirects = [
@@ -103,6 +120,14 @@ async def test_transactional_http_failure_rolls_back_before_restart_or_refuses(
                     reason="retry_budget_exhausted",
                     task_id=result["task_ids"][-1],
                 )
+        from validation.support.authoring.delegate_image_delivery import image_payloads
+
+        assert all(
+            list(image_payloads(row["request"])) == [image] for row in server.calls
+        )
+        assert (
+            len(app.events.select("image_memory_released")) == 1
+        ), "Recovery released the image reservation before its retained originals"
         store = get_runtime_context().chat_store
         history = (
             store.get_history("transactional-restart", vault.name, mode="raw") or []

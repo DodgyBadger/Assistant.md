@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Any
@@ -50,7 +50,7 @@ from core.chat.deferred_reviews import (
 )
 from core.chat.run_recovery import ChatRecoveryStrategy
 from core.chat.task_events import ChatTaskEventBuffer, ChatTaskEventCursorExpired
-from core.identity import ExecutionAuthority
+from core.identity import ExecutionAuthority, use_execution_authority
 from core.llm.capabilities.chat_context import build_context_template_error_details
 from core.llm.capabilities.chat_tool_output_cache import tool_result_as_text
 from core.llm.stream_retry import (
@@ -151,9 +151,12 @@ async def start_prepared_chat_stream_task(
                 session_id=session_id,
                 event_buffer=buffer,
                 persist_user_request=persist_user_request,
+                allow_terminal_restart=True,
             ),
             hooks=ExecutionTaskHooks(
-                on_cancelled=lambda task_id: _append_cancelled_if_open(buffer, task_id),
+                on_cancelled=lambda task_id: _cancel_prepared_chat(
+                    prepared, buffer, task_id
+                ),
                 on_failed=lambda task_id, exc: _handle_failed_chat_task(
                     task_id=task_id,
                     exc=exc,
@@ -183,6 +186,7 @@ async def _handle_failed_chat_task(
 ) -> None:
     """Start whole-turn replay only after task-terminal rollback succeeds."""
     if not isinstance(exc, ChatRollbackRestartRequired):
+        await prepared.close()
         return
     chat_executor.logger.info(
         "Chat rollback-restart recovery hook invoked",
@@ -208,10 +212,32 @@ async def _handle_failed_chat_task(
         if not rollback_succeeded:
             raise RuntimeError(rollback.reason or "rollback_incomplete")
 
-        replacement_prepared = replace(
-            prepared,
-            automatic_restart_count=prepared.automatic_restart_count + 1,
+        # External catalogs were closed when the failed operation ended. Build
+        # fresh agent/tool bindings while retaining the original image ownership.
+        with use_execution_authority(_session_authority(session_id, vault_name)):
+            replacement_prepared = await chat_executor._prepare_chat_execution(
+                vault_name=vault_name,
+                vault_path=vault_path,
+                session_id=session_id,
+                prompt=prepared.prompt_for_history,
+                image_paths=[],
+                image_uploads=[],
+                tools=prepared.tools,
+                model=prepared.model,
+                thinking=prepared.thinking,
+                context_template=prepared.context_template,
+                chat_mode=prepared.chat_mode,
+                message_history_override=prepared.message_history or [],
+                image_memory_lease=prepared.image_memory_lease,
+            )
+        replacement_prepared.user_prompt = prepared.user_prompt
+        replacement_prepared.message_history = prepared.message_history
+        replacement_prepared.prompt_for_history = prepared.prompt_for_history
+        replacement_prepared.attached_image_count = prepared.attached_image_count
+        replacement_prepared.automatic_restart_count = (
+            prepared.automatic_restart_count + 1
         )
+        prepared.image_memory_lease = None
         replacement = await start_prepared_chat_stream_task(
             prepared=replacement_prepared,
             vault_name=vault_name,
@@ -248,6 +274,8 @@ async def _handle_failed_chat_task(
                 ),
             )
         return
+    finally:
+        await prepared.close()
 
     redirect_data = {
         "event": "chat_retry_redirect",
@@ -740,6 +768,7 @@ async def start_queued_chat_stream_task(
                 vault_path=vault_path,
                 session_id=session_id,
                 event_buffer=buffer,
+                allow_terminal_restart=True,
             )
 
         await runtime.task_runner.run_with_gate(
@@ -769,6 +798,9 @@ async def start_queued_chat_stream_task(
             event_buffer=buffer,
         )
 
+    async def _on_cancelled(task_id: str) -> None:
+        await _cancel_prepared_chat(prepared_for_failure, buffer, task_id)
+
     task = await runtime.task_runner.start_background(
         ExecutionTaskSpec(
             kind=ExecutionTaskKind.CHAT,
@@ -787,12 +819,24 @@ async def start_queued_chat_stream_task(
         ),
         _run,
         hooks=ExecutionTaskHooks(
-            on_cancelled=lambda task_id: _append_cancelled_if_open(buffer, task_id),
+            on_cancelled=_on_cancelled,
             on_failed=_on_failed,
         ),
         start_immediately=False,
     )
     return ChatStreamTaskStart(task=task, session_id=session_id)
+
+
+async def _cancel_prepared_chat(
+    prepared: chat_executor.PreparedChatExecution | None,
+    buffer: ChatTaskEventBuffer,
+    task_id: str,
+) -> None:
+    try:
+        if prepared is not None:
+            await prepared.close()
+    finally:
+        await _append_cancelled_if_open(buffer, task_id)
 
 
 async def _append_cancelled_if_open(
@@ -923,8 +967,10 @@ async def _run_prepared_chat_stream_task(
     session_id: str,
     event_buffer: ChatTaskEventBuffer,
     persist_user_request: bool = True,
+    allow_terminal_restart: bool = False,
 ) -> None:
     """Run one prepared chat and always release its external tool leases."""
+    keep_images = False
     try:
         with bind_image_memory_lease(
             prepared.image_memory_lease, (vault_name, session_id)
@@ -939,8 +985,11 @@ async def _run_prepared_chat_stream_task(
                 event_buffer=event_buffer,
                 persist_user_request=persist_user_request,
             )
+    except ChatRollbackRestartRequired:
+        keep_images = allow_terminal_restart
+        raise
     finally:
-        await prepared.close()
+        await prepared.close(keep_image_memory=keep_images)
 
 
 async def _run_prepared_chat_stream_task_inner(
