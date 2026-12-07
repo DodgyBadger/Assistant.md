@@ -2,6 +2,7 @@
 API endpoint implementations for the AssistantMD system.
 """
 
+from contextlib import ExitStack
 from datetime import datetime
 from typing import Any
 
@@ -12,7 +13,6 @@ from fastapi.responses import (
     JSONResponse,
     StreamingResponse,
 )
-from pydantic_ai import BinaryContent
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -31,13 +31,13 @@ from api.import_models import (
 from core.advanced_shell import AdvancedShellConfig
 from core.advanced_shell.preflight import AdvancedShellPreflightService
 from core.authentication import AuthenticationPolicy
-from core.chat.executor import UploadedImageAttachment
 from core.chat.task_events import ChatTaskEventCursorExpired
 from core.chat.task_execution import (
     CHAT_TASK_EVENT_BUFFER,
     start_chat_turn_retry_task,
     stream_chat_task_sse,
 )
+from core.chat.uploads import UploadedImageAttachment
 from core.identity import require_current_execution_authority
 from core.ingestion.jobs import IngestionJob
 from core.ingestion.models import JobStatus
@@ -369,114 +369,123 @@ async def _parse_chat_task_payload(
         return payload, []
 
     if content_type.startswith("multipart/form-data"):
-        form = await request.form()
-        image_paths = [
-            str(item).strip()
-            for item in form.getlist("image_paths")
-            if str(item).strip()
-        ]
-        payload = ChatTaskRequest.model_validate(
-            {
-                "vault_name": str(form.get("vault_name") or "").strip(),
-                "prompt": str(form.get("prompt") or "").strip(),
-                "image_paths": image_paths,
-                "session_id": str(form.get("session_id") or "").strip() or None,
-                "model": str(form.get("model") or "").strip(),
-                "thinking": str(form.get("thinking") or "").strip() or None,
-                "context_template": str(form.get("context_template") or "").strip()
-                or None,
-                "workspace_path": str(form.get("workspace_path") or "").strip() or None,
-                "chat_mode": str(form.get("chat_mode") or "normal").strip() or "normal",
-            }
-        )
-        uploads: list[UploadedImageAttachment] = []
-        image_items = [
-            item for item in form.getlist("images") if isinstance(item, UploadFile)
-        ]
-        max_images = get_chunking_max_images_per_prompt()
-        if max_images > 0 and len(image_items) > max_images:
-            raise APIException(
-                status_code=413,
-                error_type="ChatImageUploadLimitExceeded",
-                message=(
-                    f"Too many image uploads ({len(image_items)}). "
-                    f"Maximum per prompt is chunking_max_images_per_prompt={max_images}."
-                ),
-                details={
-                    "image_count": len(image_items),
-                    "max_images": max_images,
-                },
-            )
+        with ExitStack() as cleanup:
+            async with request.form() as form:
+                image_paths = [
+                    str(item).strip()
+                    for item in form.getlist("image_paths")
+                    if str(item).strip()
+                ]
+                payload = ChatTaskRequest.model_validate(
+                    {
+                        "vault_name": str(form.get("vault_name") or "").strip(),
+                        "prompt": str(form.get("prompt") or "").strip(),
+                        "image_paths": image_paths,
+                        "session_id": str(form.get("session_id") or "").strip() or None,
+                        "model": str(form.get("model") or "").strip(),
+                        "thinking": str(form.get("thinking") or "").strip() or None,
+                        "context_template": str(
+                            form.get("context_template") or ""
+                        ).strip()
+                        or None,
+                        "workspace_path": str(form.get("workspace_path") or "").strip()
+                        or None,
+                        "chat_mode": str(form.get("chat_mode") or "normal").strip()
+                        or "normal",
+                    }
+                )
+                uploads: list[UploadedImageAttachment] = []
+                image_items = [
+                    item
+                    for item in form.getlist("images")
+                    if isinstance(item, UploadFile)
+                ]
+                max_images = get_chunking_max_images_per_prompt()
+                if max_images > 0 and len(image_items) > max_images:
+                    raise APIException(
+                        status_code=413,
+                        error_type="ChatImageUploadLimitExceeded",
+                        message=(
+                            f"Too many image uploads ({len(image_items)}). "
+                            f"Maximum per prompt is chunking_max_images_per_prompt={max_images}."
+                        ),
+                        details={
+                            "image_count": len(image_items),
+                            "max_images": max_images,
+                        },
+                    )
 
-        max_total_bytes = get_chunking_max_image_bytes_total()
-        total_image_bytes = 0
-        for item in image_items:
-            display_name = (
-                str(getattr(item, "filename", None) or "uploaded-image").strip()
-                or "uploaded-image"
-            )
-            raw_bytes = await _read_chat_image_upload(item, display_name=display_name)
-            if not raw_bytes:
-                continue
-            total_image_bytes += len(raw_bytes)
-            if max_total_bytes > 0 and total_image_bytes > max_total_bytes:
-                raise APIException(
-                    status_code=413,
-                    error_type="ChatImageUploadTotalTooLarge",
-                    message=(
-                        f"Image uploads exceed the configured total limit "
-                        f"({total_image_bytes} bytes)."
-                    ),
-                    details={
-                        "max_total_bytes": max_total_bytes,
-                        "total_image_bytes": total_image_bytes,
-                    },
-                )
-            media_type = (
-                str(getattr(item, "content_type", None) or "application/octet-stream")
-                .strip()
-                .lower()
-            )
-            uploads.append(
-                UploadedImageAttachment(
-                    display_name=display_name,
-                    content=BinaryContent(data=raw_bytes, media_type=media_type),
-                )
-            )
-        return payload, uploads
+                max_total_bytes = get_chunking_max_image_bytes_total()
+                total_image_bytes = 0
+                for item in image_items:
+                    display_name = (
+                        str(item.filename or "uploaded-image").strip()
+                        or "uploaded-image"
+                    )
+                    upload = await _stage_chat_image_upload(
+                        item,
+                        display_name=display_name,
+                        total_before=total_image_bytes,
+                        maximum_total=max_total_bytes,
+                    )
+                    cleanup.callback(upload.close)
+                    if not upload.size_bytes:
+                        upload.close()
+                        continue
+                    total_image_bytes += upload.size_bytes
+                    uploads.append(upload)
+            cleanup.pop_all()
+            return payload, uploads
 
     raise ValueError(
         "Unsupported Content-Type for chat execution. Use application/json or multipart/form-data."
     )
 
 
-async def _read_chat_image_upload(item: UploadFile, *, display_name: str) -> bytes:
-    """Read one multipart image upload while enforcing the per-image byte limit."""
+async def _stage_chat_image_upload(
+    item: UploadFile, *, display_name: str, total_before: int, maximum_total: int
+) -> UploadedImageAttachment:
+    """Copy bounded chunks into an owned file, retaining no aggregate byte buffer."""
     max_image_bytes = get_chunking_max_image_bytes_per_image()
-    chunks: list[bytes] = []
-    total_bytes = 0
-    while True:
-        chunk = await item.read(_CHAT_UPLOAD_READ_CHUNK_SIZE)
-        if not chunk:
-            break
-        total_bytes += len(chunk)
-        if max_image_bytes > 0 and total_bytes > max_image_bytes:
-            max_image_mb = get_chunking_max_image_mb_per_image()
-            raise APIException(
-                status_code=413,
-                error_type="ChatImageUploadTooLarge",
-                message=(
-                    f"Image '{display_name}' is too large to attach ({total_bytes} bytes). "
-                    f"Maximum per image is chunking_max_image_mb_per_image={max_image_mb} MB."
-                ),
-                details={
-                    "display_name": display_name,
-                    "max_image_bytes": max_image_bytes,
-                    "size_bytes": total_bytes,
-                },
-            )
-        chunks.append(chunk)
-    return b"".join(chunks)
+    media_type = str(item.content_type or "application/octet-stream").strip().lower()
+    upload = UploadedImageAttachment.create(
+        display_name=display_name, media_type=media_type
+    )
+    try:
+        while chunk := await item.read(_CHAT_UPLOAD_READ_CHUNK_SIZE):
+            size = upload.size_bytes + len(chunk)
+            if max_image_bytes > 0 and size > max_image_bytes:
+                raise APIException(
+                    status_code=413,
+                    error_type="ChatImageUploadTooLarge",
+                    message=(
+                        f"Image '{display_name}' is too large to attach ({size} bytes). "
+                        "Maximum per image is chunking_max_image_mb_per_image="
+                        f"{get_chunking_max_image_mb_per_image()} MB."
+                    ),
+                    details={
+                        "display_name": display_name,
+                        "max_image_bytes": max_image_bytes,
+                        "size_bytes": size,
+                    },
+                )
+            total = total_before + size
+            if maximum_total > 0 and total > maximum_total:
+                raise APIException(
+                    status_code=413,
+                    error_type="ChatImageUploadTotalTooLarge",
+                    message=f"Image uploads exceed the configured total limit ({total} bytes).",
+                    details={
+                        "max_total_bytes": maximum_total,
+                        "total_image_bytes": total,
+                    },
+                )
+            upload.append(chunk)
+        upload.seal()
+        return upload
+    except BaseException:
+        upload.close()
+        raise
 
 
 async def _read_vault_upload(

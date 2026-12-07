@@ -600,7 +600,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_multipart_upload_limits.py",
-      "sha256": "4e4a6e9b1cb1fe834adbd901f0bdb1aedeca4964e4f064a39f89ef4d91daf5b3",
+      "sha256": "9b9d2a5532e7cd4b8f425c3d3e7a3a33054d49016119be695adbfd7b8a903374",
       "kind": "behavioral",
       "tests": [
         "test_oversized_multipart_image_creates_no_task"
@@ -2790,7 +2790,7 @@
     },
     {
       "path": "support/chat/chat_surface_journeys.py",
-      "sha256": "88ca4455e8cf4213b12c421056af66d8aa8649ee7fad904d55f437e97948c414",
+      "sha256": "8729da1f127c67392b66d2f6699118df248abfc5d9607a2e536c25a3f492fee1",
       "kind": "support"
     },
     {
@@ -3795,7 +3795,7 @@
     {
       "path": "scenarios/integration/core/test_chat_image_memory.py",
       "kind": "behavioral",
-      "sha256": "a1e502cdd04cc6425ce97e23f514c73974a18ccc2b1cda4da5368bfa7650e955",
+      "sha256": "7dc2de957a6cbc3747c7b71e26ffc2894b8831318997cedb613871917c7f874f",
       "tests": [
         "test_image_capacity_refuses_before_hydration_and_releases_waiters"
       ]

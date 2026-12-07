@@ -39,6 +39,7 @@ from core.chat.deferred_reviews import (
 from core.chat.instructions import constant_instruction, primary_chat_instruction_layers
 from core.chat.model_selection import resolve_chat_model_alias
 from core.chat.run_recovery import ChatRunRecoveryCoordinator
+from core.chat.uploads import UploadedImageAttachment, close_image_uploads
 from core.constants import REGULAR_CHAT_INSTRUCTIONS
 from core.identity import ExecutionAuthority, require_current_execution_authority
 from core.llm.agents import create_agent
@@ -89,14 +90,6 @@ INLINE_EDIT_CHAT_MODE = "inline_edit"
 
 _CHAT_STORE = ChatStore()
 _LATEST_TURN_FAILURE_METADATA_KEY = "latest_turn_failure"
-
-
-@dataclass(frozen=True)
-class UploadedImageAttachment:
-    """Direct chat image attachment sourced from request payload bytes."""
-
-    display_name: str
-    content: BinaryContent
 
 
 class ChatCapabilityError(ValueError):
@@ -861,6 +854,7 @@ def _resolve_image_prompt(
     image_paths: list[str] | None,
     image_uploads: list[UploadedImageAttachment] | None,
     vault_path: str,
+    image_memory_lease: ImageMemoryLease,
 ) -> tuple[PromptInput, str, int]:
     """Build prompt payload and history-safe text from optional image attachments."""
     history_text = (
@@ -913,7 +907,7 @@ def _resolve_image_prompt(
         history_lines.append(f"- {display_path}")
 
     for upload in image_uploads or []:
-        file_content = upload.content
+        file_content = upload.load_content(image_memory_lease)
         display_name = (upload.display_name or "").strip() or "uploaded-image"
         if not file_content.is_image:
             raise ValueError(
@@ -1005,8 +999,8 @@ async def _reserve_chat_image_memory(
             original_bytes += size
             seen.add(candidate)
     for upload in image_uploads or []:
-        _check_image_size(upload.display_name, len(upload.content.data))
-        original_bytes += len(upload.content.data)
+        _check_image_size(upload.display_name, upload.size_bytes)
+        original_bytes += upload.size_bytes
     return await get_runtime_context().image_memory.acquire(original_bytes)
 
 
@@ -1058,7 +1052,9 @@ async def _prepare_chat_execution(
             image_paths=image_paths,
             image_uploads=image_uploads,
             vault_path=vault_path,
+            image_memory_lease=lease,
         )
+        close_image_uploads(image_uploads)
         mcp_chat = await _acquire_chat_mcp_capabilities()
         try:
             advanced_shell_tool = await _acquire_primary_chat_advanced_shell_tool()
@@ -1133,6 +1129,8 @@ async def _prepare_chat_execution(
     except BaseException:
         lease.close()
         raise
+    finally:
+        close_image_uploads(image_uploads)
 
 
 async def _prepare_deferred_review_resume_execution(

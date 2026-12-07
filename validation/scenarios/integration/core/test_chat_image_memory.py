@@ -158,15 +158,11 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         assert first.status_code == 200
         first_id = first.json()["task"]["task_id"]
         assert await asyncio.to_thread(server.started.wait, 10)
-        queued = await app.request_async(
-            "/api/chat/tasks",
-            "POST",
-            {
-                "vault_name": vault.name,
-                "session_id": "waiting",
-                "model": "session-ops-model",
-                "prompt": "Continue.",
-            },
+        from validation.support.chat.chat_surface_journeys import multipart_image_upload
+
+        staged_checkpoint = app.events.checkpoint()
+        queued = await asyncio.to_thread(
+            multipart_image_upload, app, vault.name, "uploaded-waiting", image.data
         )
         assert queued.status_code == 200
         queued_id = queued.json()["task"]["task_id"]
@@ -175,6 +171,12 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
                 "image_memory_waiting", fields={"task_id": queued_id}
             ):
                 await asyncio.sleep(0.01)
+        staged = app.events.select("chat_image_staged", after=staged_checkpoint)
+        assert len(staged) == 1, "Queued multipart image has no owned staging lifecycle"
+        staging_id = staged[0]["data"]["staging_id"]
+        assert not app.events.contains(
+            "chat_image_loaded", fields={"staging_id": staging_id}
+        )
         light = await chat_turn(
             app,
             {
@@ -188,6 +190,12 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
         cancelled = await app.request_async(f"/api/tasks/{queued_id}/cancel", "POST")
         assert cancelled.status_code == 200
         assert (await app.wait_task(queued_id))["status"] == "cancelled"
+        assert app.events.contains(
+            "chat_image_stage_released", fields={"staging_id": staging_id}
+        )
+        assert not app.events.contains(
+            "chat_image_loaded", fields={"staging_id": staging_id}
+        )
         assert len(server.requests) == 2
         server.release.set()
         assert (await app.wait_task(first_id))["status"] == "completed"
@@ -221,3 +229,25 @@ async def test_image_capacity_refuses_before_hydration_and_releases_waiters(
             },
         )
         assert follow["task"]["status"] == "completed"
+        admitted_checkpoint = app.events.checkpoint()
+        uploaded = await asyncio.to_thread(
+            multipart_image_upload, app, vault.name, "uploaded-success", image.data
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        assert (await app.wait_task(uploaded.json()["task"]["task_id"]))[
+            "status"
+        ] == "completed"
+        from validation.support.authoring.delegate_image_delivery import image_payloads
+
+        assert list(image_payloads(server.requests[-1])) == [image.data]
+        native = store.get_history("uploaded-success", vault.name)
+        assert native[0].parts[0].content[1].data == image.data
+        admitted = app.events.select("chat_image_staged", after=admitted_checkpoint)
+        assert len(admitted) == 1
+        admitted_id = admitted[0]["data"]["staging_id"]
+        assert app.events.contains(
+            "chat_image_loaded", fields={"staging_id": admitted_id}
+        )
+        assert app.events.contains(
+            "chat_image_stage_released", fields={"staging_id": admitted_id}
+        )

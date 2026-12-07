@@ -50,6 +50,7 @@ from core.chat.deferred_reviews import (
 )
 from core.chat.run_recovery import ChatRecoveryStrategy
 from core.chat.task_events import ChatTaskEventBuffer, ChatTaskEventCursorExpired
+from core.chat.uploads import UploadedImageAttachment, close_image_uploads
 from core.identity import ExecutionAuthority, use_execution_authority
 from core.llm.capabilities.chat_context import build_context_template_error_details
 from core.llm.capabilities.chat_tool_output_cache import tool_result_as_text
@@ -647,7 +648,7 @@ async def start_chat_stream_task(
     vault_path: str,
     prompt: str,
     image_paths: list[str] | None,
-    image_uploads: list[chat_executor.UploadedImageAttachment] | None,
+    image_uploads: list[UploadedImageAttachment] | None,
     session_id: str,
     tools: list[str],
     model: str,
@@ -658,32 +659,35 @@ async def start_chat_stream_task(
     event_buffer: ChatTaskEventBuffer | None = None,
 ) -> ChatStreamTaskStart:
     """Preflight and start a streaming chat run in a background execution task."""
-    chat_executor.persist_chat_session_mode(
-        vault_name=vault_name,
-        session_id=session_id,
-        chat_mode=chat_mode,
-    )
-    prepared = await chat_executor._prepare_chat_execution(
-        vault_name=vault_name,
-        vault_path=vault_path,
-        prompt=prompt,
-        image_paths=image_paths,
-        image_uploads=image_uploads,
-        session_id=session_id,
-        tools=tools,
-        model=model,
-        thinking=thinking,
-        context_template=context_template,
-        chat_mode=chat_mode,
-        display_prompt=display_prompt,
-    )
-    return await start_prepared_chat_stream_task(
-        prepared=prepared,
-        vault_name=vault_name,
-        vault_path=vault_path,
-        session_id=session_id,
-        event_buffer=event_buffer,
-    )
+    try:
+        chat_executor.persist_chat_session_mode(
+            vault_name=vault_name,
+            session_id=session_id,
+            chat_mode=chat_mode,
+        )
+        prepared = await chat_executor._prepare_chat_execution(
+            vault_name=vault_name,
+            vault_path=vault_path,
+            prompt=prompt,
+            image_paths=image_paths,
+            image_uploads=image_uploads,
+            session_id=session_id,
+            tools=tools,
+            model=model,
+            thinking=thinking,
+            context_template=context_template,
+            chat_mode=chat_mode,
+            display_prompt=display_prompt,
+        )
+        return await start_prepared_chat_stream_task(
+            prepared=prepared,
+            vault_name=vault_name,
+            vault_path=vault_path,
+            session_id=session_id,
+            event_buffer=event_buffer,
+        )
+    finally:
+        close_image_uploads(image_uploads)
 
 
 async def start_queued_chat_stream_task(
@@ -692,7 +696,7 @@ async def start_queued_chat_stream_task(
     vault_path: str,
     prompt: str,
     image_paths: list[str] | None,
-    image_uploads: list[chat_executor.UploadedImageAttachment] | None,
+    image_uploads: list[UploadedImageAttachment] | None,
     session_id: str,
     tools: list[str],
     model: str,
@@ -771,35 +775,43 @@ async def start_queued_chat_stream_task(
                 allow_terminal_restart=True,
             )
 
-        await runtime.task_runner.run_with_gate(
-            tracked_task,
-            ExecutionGatePolicy(
-                key=chat_session_scope(session_id),
-                queued_status="queued",
-                queued_metadata={},
-                clear_metadata={
-                    "queue_position": 0,
-                    "waiting_for_task_id": None,
-                },
-            ),
-            _run_in_session_gate,
-        )
+        try:
+            await runtime.task_runner.run_with_gate(
+                tracked_task,
+                ExecutionGatePolicy(
+                    key=chat_session_scope(session_id),
+                    queued_status="queued",
+                    queued_metadata={},
+                    clear_metadata={
+                        "queue_position": 0,
+                        "waiting_for_task_id": None,
+                    },
+                ),
+                _run_in_session_gate,
+            )
+        finally:
+            close_image_uploads(image_uploads)
 
     async def _on_failed(task_id: str, exc: BaseException) -> None:
-        if prepared_for_failure is None:
-            return
-        await _handle_failed_chat_task(
-            task_id=task_id,
-            exc=exc,
-            prepared=prepared_for_failure,
-            vault_name=vault_name,
-            vault_path=vault_path,
-            session_id=session_id,
-            event_buffer=buffer,
-        )
+        try:
+            close_image_uploads(image_uploads)
+        finally:
+            if prepared_for_failure is not None:
+                await _handle_failed_chat_task(
+                    task_id=task_id,
+                    exc=exc,
+                    prepared=prepared_for_failure,
+                    vault_name=vault_name,
+                    vault_path=vault_path,
+                    session_id=session_id,
+                    event_buffer=buffer,
+                )
 
     async def _on_cancelled(task_id: str) -> None:
-        await _cancel_prepared_chat(prepared_for_failure, buffer, task_id)
+        try:
+            close_image_uploads(image_uploads)
+        finally:
+            await _cancel_prepared_chat(prepared_for_failure, buffer, task_id)
 
     task = await runtime.task_runner.start_background(
         ExecutionTaskSpec(
