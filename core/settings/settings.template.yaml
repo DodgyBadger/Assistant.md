@@ -397,21 +397,21 @@ models:
   gemini:
     managed_id: builtin-gemini
     provider: google
-    model_string: gemini-pro-latest
+    model_string: gemini-4-neon
     capabilities: ["text", "vision"]
-    description: null
+    description: "Gemini 4 Neon requires a Google API key from a paid-tier project."
     user_editable: false
   gemini-flash:
     managed_id: builtin-gemini-flash
     provider: google
-    model_string: gemini-flash-latest
+    model_string: gemini-4-hydrogen
     capabilities: ["text", "vision"]
     description: null
     user_editable: false
   gemini-flash-lite:
     managed_id: builtin-gemini-flash-lite
     provider: google
-    model_string: gemini-flash-lite-latest
+    model_string: gemini-3.5-flash-lite
     capabilities: ["text", "vision"]
     description: null
     user_editable: false
@@ -439,7 +439,7 @@ models:
   astra:
     managed_id: builtin-astra
     provider: openai
-    model_string: gpt-6-astra
+    model_string: gpt-6.2-astra
     capabilities: ["text", "vision"]
     description: null
     user_editable: false
@@ -447,7 +447,7 @@ models:
     managed_id: builtin-gpt
     alternate_aliases: ["gpt"]
     provider: openai
-    model_string: gpt-6.1-sol
+    model_string: gpt-6.2-sol
     capabilities: ["text", "vision"]
     description: null
     user_editable: false
@@ -455,7 +455,7 @@ models:
     managed_id: builtin-gpt-mini
     alternate_aliases: ["gpt-mini"]
     provider: openai
-    model_string: gpt-5.6-terra
+    model_string: gpt-6.1-terra
     capabilities: ["text", "vision"]
     description: null
     user_editable: false
@@ -484,7 +484,7 @@ models:
   mistral-large:
     managed_id: builtin-mistral-large
     provider: mistral
-    model_string: mistral-large-latest
+    model_string: mistral-large-4-0
     capabilities: ["text", "vision"]
     description: null
     user_editable: false
