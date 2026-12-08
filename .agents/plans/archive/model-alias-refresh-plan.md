@@ -1,9 +1,0 @@
-# Built-in model catalog refresh
-
-Update existing aliases to current provider model IDs while preserving their managed identities and alternate names. Verify that older managed and recognized legacy bindings upgrade to the new catalog, custom aliases retain their bindings, and applying the upgrade a second time makes no changes. Retain the distinct Claude, Grok and Mistral Medium roles. Migrate the existing `gemini` alias to Gemini 4 Neon, Google’s recommended successor to Gemini 3.1 Pro Preview. Neon requires a Google API key from a paid project. Keep `gemini-flash-lite` on the listed Gemini 3.5 Flash-Lite model. The documented Mistral Medium retirement is April 30, 2027, with Large 4 listed as the successor.
-
-Use the SDK's native reasoning profiles for GPT-6.2 and Gemini 4. Validate the paired Pydantic AI and Harness update in a disposable checkout, including the Monty version required by Harness. Verify model IDs, reasoning support, existing alias migration, OpenAI OAuth readiness, authoring, exact image delivery and browser handoff. These local scenarios use controlled providers and do not establish account-specific live access.
-
-Provider and SDK references. [OpenAI catalog](https://developers.openai.com/api/docs/models), [Google upgrade paths](https://aistudio.google.com/docs/choosing-a-model#upgrade-paths), [Anthropic catalog](https://platform.claude.com/docs/en/models/overview), [Grok developer catalog](https://docs.grok.com/developers/models), [Mistral model lifecycle](https://docs.mistral.ai/models), [Pydantic AI releases](https://github.com/pydantic/pydantic-ai/releases).
-
-Validation passed in the isolated checkout. The catalog probe checked all seven updated bindings, managed and legacy upgrades, compatibility aliases, and a custom binding. Seven existing scenarios passed across model resolution, authoring, OAuth, image delivery and browser handoff. Ruff, Black, MyPy and the frozen lock check passed.
