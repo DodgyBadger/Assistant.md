@@ -102,9 +102,12 @@ async def test_stream_failure_marker_logging_and_recovery(app: Application) -> N
             and failure["streaming"] is True
         )
         assert (
-            failure["error_type"] == "ModelHTTPError"
-            and failure["accepted_user_sequence_index"] == 0
+            failure["accepted_user_sequence_index"] == 0
+            and failure["failure_kind"] == "billing"
+            and failure["http_status"] == 400
+            and failure["retryable"] is False
         )
+        assert failure["error_type"]
         follow = await chat_turn(
             app,
             {
@@ -155,7 +158,10 @@ async def test_stream_failure_marker_logging_and_recovery(app: Application) -> N
             data["tool_call_count"] == 0
             and data["task_id"] == result["task"]["task_id"]
         )
-        assert data["error_type"] == "ModelHTTPError"
+        assert data["error_type"] == failure["error_type"]
+        assert data["failure_kind"] == "billing"
+        assert data["http_status"] == 400
+        assert data["retryable"] is False
         assert any(
             row.get("data", {}).get("event") == "chat_turn_failure_marker_recorded"
             and row["data"].get("session_id") == session

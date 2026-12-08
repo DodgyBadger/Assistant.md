@@ -82,7 +82,8 @@ async def test_provider_billing_failure_is_classified_and_sanitized(
         assert detail.status_code == 200
         latest_failure = detail.json().get("latest_failure")
         assert latest_failure is not None
-        assert latest_failure.get("error_type") == "ModelHTTPError"
+        assert latest_failure.get("error_type")
+        assert latest_failure["error_type"] == error_event["details"]["error_type"]
         assert latest_failure.get("failure_kind") == "billing"
         assert latest_failure.get("retryable") is False
         assert latest_failure.get("http_status") == 400

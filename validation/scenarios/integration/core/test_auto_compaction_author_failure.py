@@ -69,7 +69,6 @@ async def test_automatic_compaction_author_provider_failure(app: Application) ->
             failed.status == "failed"
             and failed.parent_task_id == result["task"]["task_id"]
         )
-        assert failed.terminal_error_type == "ModelHTTPError"
         assert all(
             private not in str(failed.terminal_reason) for private in PRIVATE_VALUES
         )
@@ -86,13 +85,16 @@ async def test_automatic_compaction_author_provider_failure(app: Application) ->
             in {failed.task_id, result["task"]["task_id"]}
         ]
         assert all(private not in json.dumps(correlated) for private in PRIVATE_VALUES)
-        assert (
-            sum(
-                row.get("data", {}).get("event") == "chat_compaction_failed"
-                for row in correlated
-            )
-            == 1
+        (diagnostic,) = (
+            row["data"]
+            for row in correlated
+            if row["data"].get("event") == "chat_compaction_failed"
         )
+        assert diagnostic["status"] == "failed"
+        assert diagnostic["http_status"] == 400
+        assert diagnostic["provider_error_code"] == "billing_error"
+        assert failed.terminal_error_type
+        assert diagnostic["error_type"] == failed.terminal_error_type
         assert not any(
             row.get("data", {}).get("event") == "chat_post_turn_compaction_failed"
             for row in correlated

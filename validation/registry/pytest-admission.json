@@ -426,7 +426,7 @@
     },
     {
       "path": "scenarios/integration/core/test_auto_compaction_author_failure.py",
-      "sha256": "4fe8aa4d5a1b384fb09dbb79e27a4ce1fa140c2d4a1648cb64929712a53d715b",
+      "sha256": "87ebf1926f862a7da9e79faa899622364ec9b73d5c3d4902bd98e1cc47064ede",
       "kind": "behavioral",
       "tests": [
         "test_automatic_compaction_author_provider_failure"
@@ -675,7 +675,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_stream_failure_logging.py",
-      "sha256": "8c41457cd4f59c227e28074f5a0a278e74d88a1dfc8e207e9e38555f762215ca",
+      "sha256": "91e31d687558bb666148bcaee6832e992de221bd1aee7b8ed25c9d008d935b74",
       "kind": "behavioral",
       "tests": [
         "test_stream_failure_marker_logging_and_recovery"
@@ -1710,7 +1710,7 @@
     },
     {
       "path": "scenarios/integration/core/test_model_failure_classification.py",
-      "sha256": "e4f63d0cf8950ccae669625a15e29a53a27379042a1693cd718676df3d37267f",
+      "sha256": "efb818eb1782237c5cda583f3181deba1f933c7ad486e3b30f14980efff14558",
       "kind": "behavioral",
       "tests": [
         "test_provider_billing_failure_is_classified_and_sanitized"
@@ -1956,7 +1956,7 @@
     },
     {
       "path": "scenarios/integration/core/test_session_map_author_provider_failures.py",
-      "sha256": "6c99d74a1d67d4ffc11899a50ec74a44e23cf8c07293c255e907b763aca4daf0",
+      "sha256": "9c725907f8c189308eff8706fac1719e03604b82cf80f9d98c9f25aa6e8fa77b",
       "kind": "behavioral",
       "tests": [
         "test_distinct_session_map_author_provider_failures"

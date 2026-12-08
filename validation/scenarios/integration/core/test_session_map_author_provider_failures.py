@@ -33,6 +33,7 @@ async def test_distinct_session_map_author_provider_failures(app: Application) -
         configure_author(app, server)
         base = author_request(vault.name)
         runtime = get_runtime_context()
+        errors_by_session = {}
         for suffix in ("one", "two"):
             session = f"session-map-failure-{suffix}"
             request = replace(
@@ -40,16 +41,20 @@ async def test_distinct_session_map_author_provider_failures(app: Application) -
                 session_id=session,
                 new_evidence=(replace(base.new_evidence[0], session_id=session),),
             )
-            with pytest.raises(ModelHTTPError):
+            with pytest.raises(ModelHTTPError) as rejected:
                 await run_session_map_authoring(request, authority=LOCAL_USER_AUTHORITY)
+            assert rejected.value.status_code == 400
+            errors_by_session[session] = type(rejected.value).__name__
         assert len(requests) == 2
         tasks = await runtime.task_coordinator.list_tasks(
             kind=ExecutionTaskKind.SESSION_MAP_AUTHORING.value
         )
         assert len(tasks) == 2
         for task in tasks:
+            assert task.status == "failed"
             assert (
-                task.status == "failed" and task.terminal_error_type == "ModelHTTPError"
+                task.terminal_error_type
+                == errors_by_session[task.metadata["session_id"]]
             )
             assert all(
                 private not in str(task.terminal_reason) for private in PRIVATE_VALUES
@@ -72,7 +77,7 @@ async def test_distinct_session_map_author_provider_failures(app: Application) -
         assert all(
             row["status"] == "failed"
             and row["reason"] == "authoring_failed"
-            and row["error_type"] == "ModelHTTPError"
+            and row["error_type"] == errors_by_session[row["session_id"]]
             and row["http_status"] == 400
             and row["provider_error_type"] == "invalid_request_error"
             and row["provider_error_code"] == "billing_error"

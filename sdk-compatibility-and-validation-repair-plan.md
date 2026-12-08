@@ -37,6 +37,8 @@ The final storage and compaction rerun passed in `validation/runs/pytest_2026120
 
 Update the four identified compaction, stream logging, billing, and session-map scenarios to assert stable failure status, provider classification, HTTP status, retryability where applicable, task correlation, and redaction. Preserve the specific SDK type as a diagnostic where needed. The disposable probe established that the current application preserves the tested failure semantics when Pydantic reports `ModelRequestRejectedError`. Keep this separate from retry behavior.
 
+All four scenarios passed against the frozen lock in `validation/runs/pytest_20261208_154150_8e9821970a/report.md`. The assertions now check provider rejection semantics and diagnostic consistency across surfaces while allowing the SDK to report its concrete exception type. Production code and failure behavior were unchanged. Structural inventory, all 34 policy checks, Ruff, Black, and the diff check passed.
+
 ## 3. Update migration scenarios for image storage
 
 Three tests stop because their expected migration list ends at 10. Verify they include version 11, `add_owned_image_storage`, and exercise the promised backup, recovery, and startup behavior after the version assertion. Retain the old-schema fixtures. Verify the migration is idempotent and preserves the canonical transcript. Make any application repair based on that behavior evidence.
