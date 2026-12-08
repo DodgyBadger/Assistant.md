@@ -307,19 +307,24 @@ class PageObservation:
                     },
                 )
             reason = response.get("result", {}).get("value")
-            if isinstance(reason, str) and reason in {"completed", "navigating"}:
-                if diagnostics is not None:
-                    diagnostics.dispatch = "acknowledged"
-                return reason == "navigating"
             if not isinstance(reason, str) or reason not in {
+                "completed",
+                "navigating",
                 "stale_reference",
                 "sensitive_target",
                 "blocked_target",
                 "invalid_value",
                 "unsupported_target",
             }:
-                reason = "action_uncertain"
-            elif diagnostics is not None:
+                raise BrowserInteractionError("action_uncertain")
+            # The isolated action disposes of the observer before dispatch or
+            # rejection. The finally block still releases the CDP object group.
+            self._object = None
+            if reason in {"completed", "navigating"}:
+                if diagnostics is not None:
+                    diagnostics.dispatch = "acknowledged"
+                return reason == "navigating"
+            if diagnostics is not None:
                 diagnostics.dispatch = "rejected"
             raise BrowserInteractionError(reason)
         except Error as error:

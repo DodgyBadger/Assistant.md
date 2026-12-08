@@ -256,6 +256,50 @@ async def test_action_navigation_deadline_reports_the_retained_context(
             await browser_turn(app, vault.name, session_id, operation="close")
 
 
+async def test_acknowledged_action_preserves_the_authenticated_context(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = app.vault("BrowserAcknowledgedActionVault")
+    await configure(app, "5")
+    with retained_browser_site(app, monkeypatch) as site:
+        site.pages["/form"] = (
+            b'<form method="post" action="/submit"><button>Continue</button></form>'
+        )
+        site.cookie_paths.add("/form")
+        session_id = "acknowledged-navigation"
+        original = view(
+            await browser_turn(app, vault.name, session_id, url=site.url("/form"))
+        )
+        send = CDPSession.send
+
+        async def send_with_late_disposal(connection, method, params=None):
+            # Delay only the old observer's disposal at the Chromium boundary.
+            # The click, network request and other CDP calls use real Chromium.
+            if method == "Runtime.callFunctionOn" and "this.dispose()" in (
+                params or {}
+            ).get("functionDeclaration", ""):
+                await asyncio.sleep(1.2)
+            return await send(connection, method, params)
+
+        with monkeypatch.context() as protocol:
+            protocol.setattr(CDPSession, "send", send_with_late_disposal)
+            clicked = await browser_turn(
+                app,
+                vault.name,
+                session_id,
+                operation="click",
+                reference=element(original, "Continue"),
+            )
+        assert len(site.submissions) == 1
+        signed_in = view(
+            await browser_turn(app, vault.name, session_id, url=site.url("/state"))
+        )
+        assert signed_in["browser_id"] == original["browser_id"]
+        assert signed_in["page_id"] == original["page_id"]
+        assert signed_in["text"] == "Signed in"
+        assert view(clicked)["browser_id"] == original["browser_id"]
+
+
 async def test_action_cleanup_deadline_identifies_command_and_retirement(
     app: Application, monkeypatch: pytest.MonkeyPatch
 ) -> None:
