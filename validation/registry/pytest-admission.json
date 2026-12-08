@@ -3594,12 +3594,13 @@
     {
       "path": "scenarios/integration/core/test_browser_deadlines.py",
       "kind": "behavioral",
-      "sha256": "a338a55e6b3dc5d1320f6d83b5fd5f00ef0d7acaa442e955633fc8ae1bd25fa9",
+      "sha256": "8c553dd362c4ea06fb1096bc6c9730cfc664e7607085302972424c9a5fda7f7a",
       "tests": [
         "test_committed_page_read_deadline_retains_same_page_for_help",
         "test_uncommitted_navigation_does_not_offer_help_for_requested_site",
         "test_delayed_post_requires_fresh_inspection_without_duplicate_submission",
         "test_action_navigation_deadline_reports_the_retained_context",
+        "test_slow_navigation_preserves_the_authenticated_context",
         "test_acknowledged_action_preserves_the_authenticated_context",
         "test_action_cleanup_deadline_identifies_command_and_retirement"
       ]

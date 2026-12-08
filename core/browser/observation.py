@@ -285,6 +285,7 @@ class PageObservation:
         if diagnostics is not None:
             diagnostics.phase = "dispatch"
             diagnostics.dispatch = "unconfirmed"
+        acknowledged = False
         primary: BaseException | None = None
         try:
             async with asyncio.timeout(3):
@@ -318,9 +319,11 @@ class PageObservation:
             }:
                 raise BrowserInteractionError("action_uncertain")
             # The isolated action disposes of the observer before dispatch or
-            # rejection. The finally block still releases the CDP object group.
+            # rejection. An acknowledged action leaves only the object group
+            # for the next inspection, after any navigation has settled.
             self._object = None
             if reason in {"completed", "navigating"}:
+                acknowledged = True
                 if diagnostics is not None:
                     diagnostics.dispatch = "acknowledged"
                 return reason == "navigating"
@@ -344,14 +347,15 @@ class PageObservation:
             primary = exc
             raise
         finally:
-            try:
-                await self.invalidate()
-            except asyncio.CancelledError:
-                if not isinstance(primary, asyncio.CancelledError):
-                    raise
-            except BrowserInteractionError:
-                if not isinstance(primary, asyncio.CancelledError):
-                    raise
+            if not acknowledged:
+                try:
+                    await self.invalidate()
+                except asyncio.CancelledError:
+                    if not isinstance(primary, asyncio.CancelledError):
+                        raise
+                except BrowserInteractionError:
+                    if not isinstance(primary, asyncio.CancelledError):
+                        raise
 
     async def close(self) -> None:
         try:

@@ -256,6 +256,59 @@ async def test_action_navigation_deadline_reports_the_retained_context(
             await browser_turn(app, vault.name, session_id, operation="close")
 
 
+async def test_slow_navigation_preserves_the_authenticated_context(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = app.vault("BrowserSlowNavigationVault")
+    await configure(app, "5")
+    with retained_browser_site(app, monkeypatch) as site:
+        site.pages["/form"] = (
+            b'<form method="post" action="/submit"><button>Continue</button></form>'
+        )
+        site.cookie_paths.add("/form")
+        site.hold_submission = True
+        session_id = "slow-acknowledged-navigation"
+        original = view(
+            await browser_turn(app, vault.name, session_id, url=site.url("/form"))
+        )
+
+        async def release_slow_response() -> None:
+            async with asyncio.timeout(5):
+                while not site.submissions:
+                    await asyncio.sleep(0.02)
+            # The server withholds the real document beyond the one-second
+            # object release deadline while staying inside the navigation budget.
+            await asyncio.sleep(1.5)
+            site.release_submission.set()
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(release_slow_response())
+                click = tasks.create_task(
+                    browser_turn(
+                        app,
+                        vault.name,
+                        session_id,
+                        operation="click",
+                        reference=element(original, "Continue"),
+                    )
+                )
+            assert len(site.submissions) == 1
+            current = view(click.result())
+            assert current["url"] == site.url("/submit")
+            assert current["browser_id"] == original["browser_id"]
+            assert current["page_id"] == original["page_id"]
+            signed_in = view(
+                await browser_turn(app, vault.name, session_id, url=site.url("/state"))
+            )
+            assert signed_in["browser_id"] == original["browser_id"]
+            assert signed_in["page_id"] == original["page_id"]
+            assert signed_in["text"] == "Signed in"
+        finally:
+            site.release_submission.set()
+            await browser_turn(app, vault.name, session_id, operation="close")
+
+
 async def test_acknowledged_action_preserves_the_authenticated_context(
     app: Application, monkeypatch: pytest.MonkeyPatch
 ) -> None:
