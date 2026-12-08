@@ -51,7 +51,10 @@ async def test_startup_migrates_system_databases(app: Application) -> None:
             8,
             9,
             10,
+            11,
         ], "Startup should record chat migration versions"
+        assert table_exists(conn, "chat_image_blobs")
+        assert table_exists(conn, "chat_image_owners")
         assert not table_exists(
             conn, "chat_session_map_revisions"
         ), "Startup should remove retired session-map revisions"

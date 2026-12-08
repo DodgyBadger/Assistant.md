@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 import pytest
+from pydantic_ai.messages import BinaryContent, UserPromptPart
 
 from validation.support.application import Application
 from validation.support.memory.session_summary_retirement import (
@@ -27,7 +29,8 @@ async def test_oldest_supported_transcript_schema_backfills_on_startup(
 ):
     vault = app.vault("OldestTranscriptVault")
     root = app.root / "system"
-    before = seed_pre_migration_transcript(root, vault.name)
+    image = BinaryContent.from_path(Path("validation/fixtures/files/test_image.jpg"))
+    before = seed_pre_migration_transcript(root, vault.name, image)
     with sqlite3.connect(root / "chat_sessions.db") as conn:
         assert {
             row[0]
@@ -66,7 +69,7 @@ async def test_oldest_supported_transcript_schema_backfills_on_startup(
         versions = conn.execute(
             "SELECT version FROM schema_migrations WHERE namespace='chat_sessions' ORDER BY version"
         ).fetchall()
-        assert versions == [(version,) for version in range(1, 11)]
+        assert versions == [(version,) for version in range(1, 12)]
         assert conn.execute(
             "SELECT owner_principal_id FROM chat_sessions WHERE session_id='oldest-transcript'"
         ).fetchone() == (LOCAL_USER_AUTHORITY.principal_id,)
@@ -80,6 +83,20 @@ async def test_oldest_supported_transcript_schema_backfills_on_startup(
         )
     assert repeated == hits
     assert canonical_message_rows(root) == before
+    with sqlite3.connect(root / "chat_sessions.db") as conn:
+        assert conn.execute(
+            "SELECT name FROM schema_migrations WHERE namespace='chat_sessions' AND version=11"
+        ).fetchall() == [("add_owned_image_storage",)]
+        assert conn.execute("SELECT COUNT(*) FROM chat_image_blobs").fetchone() == (0,)
+        assert conn.execute("SELECT COUNT(*) FROM chat_image_owners").fetchone() == (0,)
+    history = runtime.chat_store.get_history(
+        "oldest-transcript", vault.name, mode="raw"
+    )
+    prompt = history[0].parts[0]
+    assert isinstance(prompt, UserPromptPart) and not isinstance(prompt.content, str)
+    assert [
+        item.data for item in prompt.content if isinstance(item, BinaryContent)
+    ] == [image.data]
     app.evidence.save_json(
         "oldest-transcript-migration.json",
         {

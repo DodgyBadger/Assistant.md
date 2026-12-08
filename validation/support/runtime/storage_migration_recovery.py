@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 from pydantic_ai.messages import (
+    BinaryContent,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -16,7 +17,9 @@ from pydantic_ai.messages import (
 )
 
 
-def seed_pre_migration_transcript(root: Path, vault: str) -> list[tuple]:
+def seed_pre_migration_transcript(
+    root: Path, vault: str, image: BinaryContent
+) -> list[tuple]:
     """Create the ownerless base schema, before migration 1 or any FTS objects.
 
     Canonical rows enter through legacy SQL, never modern ChatStore writes.
@@ -28,7 +31,10 @@ def seed_pre_migration_transcript(root: Path, vault: str) -> list[tuple]:
         ModelRequest(
             parts=[
                 UserPromptPart(
-                    content="The cobalt lantern decision predates transcript indexing."
+                    content=[
+                        "The cobalt lantern decision predates transcript indexing.",
+                        image,
+                    ]
                 )
             ]
         ),

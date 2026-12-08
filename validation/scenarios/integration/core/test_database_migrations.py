@@ -223,6 +223,7 @@ async def test_registered_system_migration_backups_and_retirement(
                 8,
                 9,
                 10,
+                11,
             ], "Chat migration version should be recorded"
             checkpoint_columns = {
                 str(row[1])
@@ -330,6 +331,7 @@ async def test_registered_system_migration_backups_and_retirement(
                 8,
                 9,
                 10,
+                11,
             ], "A database already at map migration 4 should apply current migrations"
             assert all(
                 not table_exists(conn, table_name)

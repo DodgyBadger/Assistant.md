@@ -43,6 +43,8 @@ All four scenarios passed against the frozen lock in `validation/runs/pytest_202
 
 Three tests stop because their expected migration list ends at 10. Verify they include version 11, `add_owned_image_storage`, and exercise the promised backup, recovery, and startup behavior after the version assertion. Retain the old-schema fixtures. Verify the migration is idempotent and preserves the canonical transcript. Make any application repair based on that behavior evidence.
 
+The three scenarios now expect version 11. The oldest-schema fixture includes a legacy inline image. It verified exact replay bytes, unchanged canonical rows, and empty managed image tables after startup and repeat schema initialization. Existing backup, retirement, and interrupted-migration recovery assertions all ran through. Eight focused scenarios passed in `validation/runs/pytest_20261208_161724_93caa64bc1/report.md`. Structural inventory, 34 policy checks, Ruff, Black, and the diff check passed. The migration required no production change.
+
 ## 4. Update browser settings scenarios for the unlimited default
 
 Eight browser scenarios still expect `browser_max_calls_per_turn` to default to four. The branch intentionally uses zero to mean unlimited. Use explicit initial settings where the test is about draft preservation or a stale response, and assert the current default where it is about restoring defaults. Keep the save, reload, cancellation and reset expectations.

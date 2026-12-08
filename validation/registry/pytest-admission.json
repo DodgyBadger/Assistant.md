@@ -889,7 +889,7 @@
     },
     {
       "path": "scenarios/integration/core/test_database_migrations.py",
-      "sha256": "d5b21f28175a64615e0d7c839513e7925c6dac366d75879081559b4a4556a436",
+      "sha256": "91e7f08769292427d013c0c8f3e7bb7f068a52766a3389e63a0e077619281aba",
       "kind": "behavioral",
       "tests": [
         "test_sqlite_migration_order_validation_and_rollback",
@@ -2283,7 +2283,7 @@
     },
     {
       "path": "scenarios/integration/core/test_startup_migrations.py",
-      "sha256": "a8dfd7c0d014824a00a9dcf0b2ee64a3cde7f4487f5c8ca02e64217abb0cff4d",
+      "sha256": "9c889e5daebcd1f7e04014ab46bac11d04d4904b75a3a06de1a41e4ed72024f5",
       "kind": "behavioral",
       "tests": [
         "test_startup_migrates_system_databases"
@@ -2323,7 +2323,7 @@
     },
     {
       "path": "scenarios/integration/core/test_storage_migration_recovery.py",
-      "sha256": "50108938031d009884ce166d14fc195234ca3e7ab6926971a783bbc96e705445",
+      "sha256": "35521e12dc8566293c44fdfe0bb6d1c93e7fcef74c9fbb12d8193eda274062e7",
       "kind": "behavioral",
       "tests": [
         "test_oldest_supported_transcript_schema_backfills_on_startup",
@@ -3377,7 +3377,7 @@
     },
     {
       "path": "support/runtime/storage_migration_recovery.py",
-      "sha256": "82fb30c163eca8d00088cd8c9f107e60bf18ba7ec92dd595e0aec3caae686c96",
+      "sha256": "ba42fcde5c4e92581885ced14a4187e8ab09961eafb8d7db4c2fa5bbfb546af4",
       "kind": "support"
     },
     {
