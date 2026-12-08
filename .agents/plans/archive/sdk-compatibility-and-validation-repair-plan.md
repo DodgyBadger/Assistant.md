@@ -61,10 +61,22 @@ The same run reproduced the handoff defect with replay delivery deliberately del
 
 The directed repro passed after the repair in `validation/runs/pytest_20261208_171236_6f1f03275b/report.md`. The three full browser files passed all 18 cases, including proxied handback, revise, stop, end, and sign-in popup behavior, in `validation/runs/pytest_20261208_171205_818d12c401/report.md`. Structural inventory, 34 policy checks, Ruff, Black, JavaScript syntax, and the diff check passed.
 
+The first full Chromium rerun exposed a popup scenario that switched windows before the retained sign-in page confirmed focus and input. The scenario now observes both against the controlled website and checks the specific credential refusal response. The focused case passed in [the popup evidence](/tmp/assistantmd-popup-validation.38LFQb/validation/runs/popup-focus/report.md).
+
 ## 6. Clear the CI guards
 
 Review the two flagged filesystem calls in the system database backup service against the vault mutation guard. Keep the backup path under the system root and use a narrow system-storage abstraction or guard exemption consistent with existing conventions. Review the image-maintenance service's two raw task coordinator reads against the principal routing guard. Preserve system-wide exclusion where physical database maintenance needs it and principal-scoped access where applicable. Resolve the nine root notes rejected by the workflow allowlist at merge preparation, including this plan. Keep protected documentation moves subject to approval.
 
+Image trimming now reads tasks through the caller's authority. Physical compaction uses a system-wide activity check that returns a boolean. The image retention scenario verifies that queued system work blocks compaction even without an image lease. The backup guard exceptions cover directory creation and failed snapshot cleanup in the system backup service. Both routing checks and all three focused image and backup cases passed. The nine branch records are archived here, and the root Markdown allowlist passes.
+
+The CI audits also blocked on the frozen transitive packages. The lockfile refresh updated `dnspython`, the OpenTelemetry family, `soupsieve`, and the CSS build's `cross-spawn`. The Python audit and the npm high and critical gate passed on the refreshed lockfiles. The npm audit reported three remaining moderate findings.
+
 ## Documentation and exit
 
 Review the tool and architecture documents after the retry contract is implemented. Present any proposed changes under `docs/`, to the README or to the release notes for explicit approval before editing. Archive the plan at merge preparation. The completion record should identify the exact tested commit and lock, list any unresolved or external-only checks, and link both full deterministic reports.
+
+The existing tool and history contracts still match the implementation. Archiving the investigation moved the target of an evidence link in ADR 0054. The proposed link update is awaiting explicit approval.
+
+The first backend attempt [stopped on unconfirmed browser cleanup](/tmp/assistantmd-final-repair-validation.YtK6WK/validation/runs/final-core/report.md). The [two-worker retry](/tmp/assistantmd-final-repair-validation.YtK6WK/validation/runs/core-retry/report.md) ran all 674 cases and passed 673. Its single failure was Chromium exiting with SIGSEGV on launch during the browser extraction environment case. The launch, viewer-termination and cleanup cases all passed in [a focused recheck](/tmp/assistantmd-final-repair-validation.YtK6WK/validation/runs/native-browser-recheck/report.md).
+
+The final sequential runs on `add191dca0b7b746db4aa4efba76140138bbe43c` passed [all 674 backend scenarios with four workers](/tmp/assistantmd-popup-validation.38LFQb/validation/runs/core-ci/report.md) and [all 126 Chromium scenarios](/tmp/assistantmd-popup-validation.38LFQb/validation/runs/chromium-retry/report.md). The frozen SHA-256 digests were `8129c7b00c3efbd9e9dc4ff2b10552136cbfb2fe3e5678f40721b4240a41864f` for `uv.lock` and `49d04d7c6bf5ad01bafb23d5ead5791fe9fd3e0efc6533cb1f81ce28e8405867` for `package-lock.json`. Both routing guards, the root Markdown allowlist, structural inventory, all 34 Python policy cases, all nine npm policy cases, both configured dependency audit gates, the CSS build, and the Python and JavaScript quality checks passed. Live model providers and the production rebuild were outside these deterministic runs.
