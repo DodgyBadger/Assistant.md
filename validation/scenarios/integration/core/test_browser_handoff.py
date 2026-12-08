@@ -6,15 +6,99 @@ import asyncio
 import json
 
 import pytest
+from playwright.async_api import CDPSession
 from pydantic_ai.messages import ToolReturn
 
 from core.runtime.state import get_runtime_context
 from validation.support.application import Application
 from validation.support.browser.handoff import handoff_path, waiting_handoff
-from validation.support.browser.human_transport import frame_metadata
+from validation.support.browser.human_transport import (
+    claimed_browser,
+    frame_metadata,
+    fresh_frame,
+)
 from validation.support.browser.retained_site import browser_turn, retained_browser_site
 
 pytestmark = pytest.mark.scenario
+
+
+async def test_sign_in_redirect_during_first_agent_read_preserves_authentication(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session_id = "handoff-sign-in-redirect"
+    async with claimed_browser(app, monkeypatch, session_id=session_id) as (
+        site,
+        client,
+        handoff,
+        path,
+        state,
+    ):
+        site.sign_in_on_submit = True
+        site.submission_body = (
+            b"<main>Finishing sign-in</main>"
+            b"<script>fetch('/wait-mutation').then(() => location.href = '/state')</script>"
+        )
+        frame = await fresh_frame(client, path)
+        assert (
+            await client.post(
+                path + "/input", json={**frame, "kind": "click", "x": 40, "y": 40}
+            )
+        ).status_code == 200
+        frame = await fresh_frame(client, path)
+        assert (
+            await client.post(
+                path + "/input", json={**frame, "kind": "key", "key": "Enter"}
+            )
+        ).status_code == 200
+        async with asyncio.timeout(5):
+            while not site.submissions:
+                await asyncio.sleep(0.03)
+        await fresh_frame(client, path)
+        assert (await client.post(path + "/return")).status_code == 200
+        assert isinstance(await handoff, str)
+
+        # Release the website's real redirect at the Chromium transport boundary.
+        # All CDP requests, including the one against the old document, run.
+        send = CDPSession.send
+        redirected = False
+
+        async def send_with_redirect(connection, method, params=None):
+            nonlocal redirected
+            if (
+                not redirected
+                and method == "Runtime.callFunctionOn"
+                and params.get("functionDeclaration")
+                == "function() { return this.view; }"
+            ):
+                redirected = True
+                site.mutate.set()
+                async with asyncio.timeout(2):
+                    while True:
+                        tree = await send(connection, "Page.getFrameTree")
+                        if tree["frameTree"]["frame"]["url"] == site.url("/state"):
+                            break
+                        await asyncio.sleep(0.02)
+            return await send(connection, method, params)
+
+        monkeypatch.setattr(CDPSession, "send", send_with_redirect)
+        resumed = await browser_turn(app, "BrowserTransportBoundaryVault", session_id)
+        follow_up = await browser_turn(
+            app, "BrowserTransportBoundaryVault", session_id, url=site.url("/state")
+        )
+        assert redirected
+        assert isinstance(follow_up, str)
+        signed_in = json.loads(follow_up)
+        assert (signed_in["browser_id"], signed_in["page_id"], signed_in["text"]) == (
+            state["browser_id"],
+            state["page_id"],
+            "Signed in",
+        ), getattr(resumed, "metadata", None)
+        assert isinstance(resumed, str)
+        first_read = json.loads(resumed)
+        assert first_read["text"] == "Signed in"
+        assert first_read["browser_id"] == state["browser_id"]
+        assert first_read["page_id"] == state["page_id"]
+        assert len(site.submissions) == 1
 
 
 async def test_handoff_blocks_agent_controls_and_returns_the_same_waiting_task(

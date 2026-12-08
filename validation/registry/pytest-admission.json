@@ -3624,8 +3624,9 @@
       "path": "scenarios/integration/core/test_browser_handoff.py",
       "kind": "behavioral",
       "coverage_status": "registered_pending_parity_review",
-      "sha256": "16cdf8f083cd201a00ed1830d4ac6d2ca4f984b1a70b8cb26d896e53c1081e8e",
+      "sha256": "f30a47c116ccc8db299967e4db7597e4d51dfffacc3bc98242f1a8e2a60d9aa9",
       "tests": [
+        "test_sign_in_redirect_during_first_agent_read_preserves_authentication",
         "test_handoff_blocks_agent_controls_and_returns_the_same_waiting_task",
         "test_handoff_idle_expiry_is_not_extended_by_polling_or_duplicate_claims",
         "test_stopped_handoff_keeps_human_control_and_requires_a_new_task_generation",

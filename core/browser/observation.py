@@ -180,6 +180,11 @@ class PageObservation:
     async def read(self) -> PageView:
         try:
             async with asyncio.timeout(3):
+                try:
+                    return await self._read()
+                except BrowserInteractionError as error:
+                    if error.reason != "document_changed":
+                        raise
                 return await self._read()
         except TimeoutError:
             self.broken = True
@@ -187,20 +192,21 @@ class PageObservation:
         except asyncio.CancelledError:
             self.broken = True
             raise
-        except BrowserInteractionError:
-            self.broken = True
+        except BrowserInteractionError as error:
+            if error.reason != "document_changed":
+                self.broken = True
             raise
 
     async def _read(self) -> PageView:
         await self.invalidate()
+        document = await self.document_identity(timeout=None)
         self._prefix = f"{self._identity}.{uuid4().hex}"
         self._group = uuid4().hex
         try:
-            tree = await self._send("Page.getFrameTree")
             world = await self._send(
                 "Page.createIsolatedWorld",
                 {
-                    "frameId": tree["frameTree"]["frame"]["id"],
+                    "frameId": document.frame_id,
                     "worldName": "AssistantMD observations",
                     "grantUniveralAccess": False,
                 },
@@ -225,7 +231,14 @@ class PageObservation:
                 },
             )
             return _VIEW.validate_python(result["result"]["value"])
-        except (Error, KeyError, ValidationError):
+        except (Error, KeyError, ValidationError, BrowserInteractionError):
+            current = await self.document_identity()
+            if current.web_document and (
+                current.frame_id != document.frame_id
+                or current.loader_id != document.loader_id
+            ):
+                await self.invalidate()
+                raise BrowserInteractionError("document_changed") from None
             raise BrowserInteractionError("observation_failed") from None
 
     async def act(
@@ -394,10 +407,10 @@ class PageObservation:
             pending.extend(item.get("childFrames", []))
         return frames or None
 
-    async def document_identity(self) -> BrowserDocument:
+    async def document_identity(self, *, timeout: float | None = 1) -> BrowserDocument:
         """A history/hash event does not change the committed loader identity."""
         try:
-            async with asyncio.timeout(1):
+            async with asyncio.timeout(timeout):
                 result = await self._send("Page.getFrameTree")
             frame = result["frameTree"]["frame"]
             frame_id, loader_id = frame["id"], frame["loaderId"]
