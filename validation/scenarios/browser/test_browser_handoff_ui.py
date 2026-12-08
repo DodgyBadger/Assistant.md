@@ -586,8 +586,11 @@ async def test_sign_in_window_uses_same_modal_and_restores_original_chat_browser
             b"""<style>body{margin:0}button{position:absolute;left:20px;top:20px;width:180px;height:40px}</style><button onclick="window.open('/popup-login','sign-in')">Sign in</button>"""
         )
         site.pages["/popup-login"] = (
-            b'<style>body{margin:0}input{position:absolute;left:20px;top:20px;width:200px;height:40px}</style><form method="post" action="/submit"><input type="password" name="password"></form>'
-        )
+            "<style>body{margin:0}input{position:absolute;left:20px;top:20px;width:200px;height:40px}</style>"
+            '<form method="post" action="/submit"><input type="password" name="password" '
+            "onfocus=\"fetch('/resources-finished')\" "
+            f"oninput=\"if(this.value.length==={len(sentinel)}) fetch('/mutation-applied')\"></form>"
+        ).encode()
         site.submission_body = (
             b'<script>opener.location.href="/after";window.close()</script>'
         )
@@ -635,17 +638,24 @@ async def test_sign_in_window_uses_same_modal_and_restores_original_chat_browser
                     len(page.context.pages) == 1
                 ), "Authentication stays inside the existing app modal"
                 await click_page()
-                await modal.get_by_label("Browser keyboard input").press_sequentially(
-                    sentinel
-                )
+                assert await asyncio.to_thread(
+                    site.resource_load_complete.wait, 10
+                ), "Click must focus the retained sign-in field"
+                await modal.get_by_label("Browser keyboard input").fill(sentinel)
+                assert await asyncio.to_thread(
+                    site.mutation_applied.wait, 10
+                ), "Credential input must reach the sign-in field before switching pages"
                 await expect(handback).to_be_enabled()
                 await original.click()
                 await expect(sign_in).to_be_enabled()
-                async with page.expect_response(
-                    lambda response: response.url.endswith("/return")
+                async with page.expect_request(
+                    lambda request: request.method == "POST"
+                    and request.url.endswith("/return")
                 ) as refused:
                     await handback.click()
-                assert (await refused.value).status == 409
+                refusal = await (await refused.value).response()
+                assert refusal is not None and refusal.status == 409
+                assert (await refusal.json())["detail"] == "credentials_pending"
                 assert len(calls) == 2
                 await expect(modal).to_be_visible()
                 await sign_in.click()

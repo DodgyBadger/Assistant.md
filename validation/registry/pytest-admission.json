@@ -3685,7 +3685,7 @@
     {
       "path": "scenarios/browser/test_browser_handoff_ui.py",
       "kind": "behavioral",
-      "sha256": "884b16ef0b3f13dbd8e772185c1072c003ec5d04f57ecd9acc843e83816211f4",
+      "sha256": "c0595ee4660cd85116c19a58e524c16f2614c2769c45f0a0090ef7e6f762a9c0",
       "tests": [
         "test_desktop_handoff_can_close_reopen_sign_in_and_resume_same_chat_task",
         "test_sign_in_window_uses_same_modal_and_restores_original_chat_browser",
