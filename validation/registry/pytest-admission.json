@@ -3804,7 +3804,7 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_image_trim.py",
-      "sha256": "058ffddbbd8395f5cbe34eea7b9e428bbdfc7a6341db588991d1dfad7d2f5c06",
+      "sha256": "018a2cb5fccc15d8ef2d43a0a73314ffcccd01d0309ff8e200d5fd5cfdbfc2ef",
       "kind": "behavioral",
       "tests": [
         "test_image_trim_preserves_history_shared_owners_and_reclaims_disk"

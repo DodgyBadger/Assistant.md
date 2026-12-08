@@ -23,6 +23,9 @@ ALLOWED_DIRECT_MUTATION_FILES = {
 }
 
 ALLOWED_DIRECT_MUTATION_CALLS = {
+    # System backup directory creation and failed snapshot cleanup.
+    (Path("api/services/database_backups.py"), "_snapshot", "directory.mkdir"),
+    (Path("api/services/database_backups.py"), "_snapshot", "destination.unlink"),
     (
         Path("api/services/ingestion.py"),
         "_enqueue_import_scan_jobs",

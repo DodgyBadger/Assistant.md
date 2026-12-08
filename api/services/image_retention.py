@@ -29,7 +29,7 @@ async def trim_chat_images(request: ImageTrimRequest) -> ImageTrimResponse:
     resolve_vault_root(request.vault_name)
     runtime = get_runtime_context()
     principal_id = require_current_execution_authority().principal_id
-    tasks = await runtime.task_coordinator.list_tasks(include_terminal=False)
+    tasks = await runtime.execution_task_access.list_tasks(include_terminal=False)
     active = {
         str(task.metadata.get("session_id"))
         for task in tasks
@@ -113,7 +113,7 @@ def _database_bytes(path: Path) -> int:
 
 async def compact_chat_image_database() -> ImageDatabaseCompactResponse:
     runtime = get_runtime_context()
-    if await runtime.task_coordinator.list_tasks(include_terminal=False):
+    if await runtime.task_coordinator.has_active_tasks():
         raise APIException(
             409,
             "ChatDatabaseBusy",

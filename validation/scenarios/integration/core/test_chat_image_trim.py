@@ -37,9 +37,11 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
     )
     from core.chat.image_storage import image_slots
     from core.chat.tool_history import analyze_tool_history
+    from core.identity import SYSTEM_AUTHORITY
     from core.runtime.state import get_runtime_context
 
-    store = get_runtime_context().chat_store
+    runtime = get_runtime_context()
+    store = runtime.chat_store
     original = Path("validation/fixtures/files/test_image.jpg").read_bytes()
     # Distinct bounded synthetic originals occupy reusable SQLite pages; no OOM test.
     old = BinaryContent(
@@ -369,6 +371,18 @@ async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
         assert continued["task"]["status"] == "completed"
         assert "[IMAGE REMOVED]" in json.dumps(provider.requests)
         assert not list(image_payloads(provider.requests))
+    maintenance_task = await runtime.task_coordinator.create_queued_task(
+        kind="workflow",
+        scope="system",
+        source="system",
+        label="Queued system work",
+        authority=SYSTEM_AUTHORITY,
+    )
+    try:
+        busy = await app.request_async("/api/chat/images/compact", "POST", {})
+        assert busy.status_code == 409, busy.text
+    finally:
+        await runtime.task_coordinator.mark_completed(maintenance_task.task_id)
     compact = await app.request_async("/api/chat/images/compact", "POST", {})
     assert compact.status_code == 200, compact.text
     assert compact.json()["after_bytes"] < compact.json()["before_bytes"]

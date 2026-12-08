@@ -444,6 +444,14 @@ class TaskCoordinator:
 
         return sorted(snapshots, key=lambda item: item.created_at)
 
+    async def has_active_tasks(self) -> bool:
+        """Return system-wide activity for maintenance without exposing task records."""
+        async with self._lock:
+            return any(
+                record.status not in TERMINAL_STATUSES
+                for record in self._records.values()
+            )
+
     async def wait_for_tasks(
         self,
         task_ids: list[str],
