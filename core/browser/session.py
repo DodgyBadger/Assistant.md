@@ -15,6 +15,7 @@ from playwright.async_api import (
     Error,
     Frame,
     Page,
+    Request,
     Response,
     Route,
     WebSocketRoute,
@@ -25,6 +26,7 @@ from core.logger import UnifiedLogger
 from core.web.errors import WebUrlPolicyError
 from core.web.security import sanitize_url_for_log
 
+from .action_diagnostics import ActionDiagnostics
 from .early_navigation import early_frame_key, frame_key
 from .human_input import BrowserInputError
 from .network import BrowserNetworkError, BrowserResolver
@@ -532,6 +534,7 @@ class BrowserSession:
         value: str,
         scroll_y: int,
         timeout_ms: int,
+        diagnostics: ActionDiagnostics,
     ) -> BrowserView:
         page, observation = self.page, self.observation
         if page is None or observation is None:
@@ -540,35 +543,71 @@ class BrowserSession:
 
         def navigated(frame: Frame) -> None:
             if frame is page.main_frame:
+                diagnostics.main_frame_navigation_seen = True
                 navigation.set()
 
+        def is_main_document(request: Request) -> bool:
+            try:
+                return (
+                    request.is_navigation_request() and request.frame is page.main_frame
+                )
+            except Error:
+                # Early popup navigation can lack a frame at this point.
+                return False
+
+        def response_received(response: Response) -> None:
+            if is_main_document(response.request):
+                diagnostics.main_document_http_status = response.status
+
+        def request_failed(request: Request) -> None:
+            if is_main_document(request):
+                diagnostics.main_document_request_failed = True
+
+        def crashed(_page: Page) -> None:
+            diagnostics.page_crashed = True
+
+        def closed(_page: Page) -> None:
+            diagnostics.page_closed = True
+
         page.on("framenavigated", navigated)
+        page.on("response", response_received)
+        page.on("requestfailed", request_failed)
+        page.on("crash", crashed)
+        page.on("close", closed)
         dispatched = False
         try:
             # No write is retried, including when navigation/observation fails.
             navigating = await observation.act(operation, reference, value, scroll_y)
             dispatched = True
             if navigating or navigation.is_set():
+                diagnostics.phase = "navigation"
                 async with asyncio.timeout(timeout_ms / 1000):
                     await navigation.wait()
                     await page.wait_for_load_state(
                         "domcontentloaded", timeout=timeout_ms
                     )
+            diagnostics.phase = "inspection"
             return await self.read("", timeout_ms)
         except BrowserInteractionError:
             if dispatched:
                 raise BrowserInteractionError("action_uncertain") from None
             raise
-        except (PlaywrightTimeoutError, TimeoutError):
+        except (PlaywrightTimeoutError, TimeoutError) as error:
+            diagnostics.failed(error)
             await observation.stop_loading()
             raise BrowserInteractionError("action_uncertain") from None
-        except Error:
+        except Error as error:
+            diagnostics.failed(error)
             raise BrowserInteractionError("action_uncertain") from None
         except asyncio.CancelledError as error:
             await self._stop_after_cancel(error)
             raise
         finally:
             page.remove_listener("framenavigated", navigated)
+            page.remove_listener("response", response_received)
+            page.remove_listener("requestfailed", request_failed)
+            page.remove_listener("crash", crashed)
+            page.remove_listener("close", closed)
 
     async def _stop_after_cancel(self, error: asyncio.CancelledError) -> None:
         observation = self.observation

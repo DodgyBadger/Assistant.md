@@ -12,6 +12,7 @@ from uuid import uuid4
 from playwright.async_api import CDPSession, Error
 from pydantic import Field, TypeAdapter, ValidationError
 
+from .action_diagnostics import current_action_diagnostics
 from .operations import BrowserOperations
 
 ActionOperation = Literal["click", "fill", "select", "scroll"]
@@ -148,6 +149,7 @@ class PageObservation:
         self._prefix = self._group = self._object = None
         if group is None:
             return
+        diagnostics = current_action_diagnostics.get()
         primary: BaseException | None = None
         try:
             if object_id is not None:
@@ -165,14 +167,24 @@ class PageObservation:
             pass
         except BaseException as exc:
             primary = exc
+            if diagnostics is not None:
+                diagnostics.failed(
+                    exc, phase="observation_cleanup", command="Runtime.callFunctionOn"
+                )
         try:
             async with asyncio.timeout(1):
                 await self._send("Runtime.releaseObjectGroup", {"objectGroup": group})
         except asyncio.CancelledError:
             if not isinstance(primary, asyncio.CancelledError):
                 raise
-        except (Error, TimeoutError):
+        except (Error, TimeoutError) as error:
             if primary is None:
+                if diagnostics is not None:
+                    diagnostics.failed(
+                        error,
+                        phase="observation_cleanup",
+                        command="Runtime.releaseObjectGroup",
+                    )
                 raise
         if primary is not None:
             raise primary
@@ -186,7 +198,10 @@ class PageObservation:
                     if error.reason != "document_changed":
                         raise
                 return await self._read()
-        except TimeoutError:
+        except TimeoutError as error:
+            diagnostics = current_action_diagnostics.get()
+            if diagnostics is not None:
+                diagnostics.failed(error, command=diagnostics.last_command)
             self.broken = True
             raise BrowserInteractionError("browser_unresponsive") from None
         except asyncio.CancelledError:
@@ -231,7 +246,9 @@ class PageObservation:
                 },
             )
             return _VIEW.validate_python(result["result"]["value"])
-        except (Error, KeyError, ValidationError, BrowserInteractionError):
+        except (Error, KeyError, ValidationError, BrowserInteractionError) as error:
+            diagnostics = current_action_diagnostics.get()
+            failed_command = diagnostics.last_command if diagnostics else None
             current = await self.document_identity()
             if current.web_document and (
                 current.frame_id != document.frame_id
@@ -239,6 +256,8 @@ class PageObservation:
             ):
                 await self.invalidate()
                 raise BrowserInteractionError("document_changed") from None
+            if diagnostics is not None:
+                diagnostics.failed(error, command=failed_command)
             raise BrowserInteractionError("observation_failed") from None
 
     async def act(
@@ -262,6 +281,10 @@ class PageObservation:
                 raise BrowserInteractionError("stale_reference")
             index = int(suffix)
         self._prefix = None
+        diagnostics = current_action_diagnostics.get()
+        if diagnostics is not None:
+            diagnostics.phase = "dispatch"
+            diagnostics.dispatch = "unconfirmed"
         primary: BaseException | None = None
         try:
             async with asyncio.timeout(3):
@@ -285,6 +308,8 @@ class PageObservation:
                 )
             reason = response.get("result", {}).get("value")
             if isinstance(reason, str) and reason in {"completed", "navigating"}:
+                if diagnostics is not None:
+                    diagnostics.dispatch = "acknowledged"
                 return reason == "navigating"
             if not isinstance(reason, str) or reason not in {
                 "stale_reference",
@@ -294,10 +319,16 @@ class PageObservation:
                 "unsupported_target",
             }:
                 reason = "action_uncertain"
+            elif diagnostics is not None:
+                diagnostics.dispatch = "rejected"
             raise BrowserInteractionError(reason)
-        except Error:
+        except Error as error:
+            if diagnostics is not None:
+                diagnostics.failed(error, command="Runtime.callFunctionOn")
             raise BrowserInteractionError("action_uncertain") from None
-        except TimeoutError:
+        except TimeoutError as error:
+            if diagnostics is not None:
+                diagnostics.failed(error, command="Runtime.callFunctionOn")
             try:
                 await self.stop_loading()
             except BaseException as exc:
@@ -333,13 +364,21 @@ class PageObservation:
     async def _send(
         self, method: str, parameters: dict[str, Any] | None = None
     ) -> dict[str, Any]:
+        diagnostics = current_action_diagnostics.get()
+        if diagnostics is not None:
+            diagnostics.last_command = method
         return await self._messages.run(self._connection.send(method, parameters))
 
     async def stop_loading(self) -> None:
         try:
             async with asyncio.timeout(1):
                 await self._send("Page.stopLoading")
-        except (Error, TimeoutError):
+        except (Error, TimeoutError) as error:
+            diagnostics = current_action_diagnostics.get()
+            if diagnostics is not None:
+                diagnostics.failed(
+                    error, phase="stop_loading", command="Page.stopLoading"
+                )
             self.broken = True
             raise BrowserInteractionError("browser_unresponsive") from None
         except asyncio.CancelledError:
@@ -428,7 +467,10 @@ class PageObservation:
                 and not frame.get("unreachableUrl")
             )
             return BrowserDocument(frame_id, loader_id, bool(web_document))
-        except (Error, TimeoutError, KeyError, TypeError, ValueError):
+        except (Error, TimeoutError, KeyError, TypeError, ValueError) as error:
+            diagnostics = current_action_diagnostics.get()
+            if diagnostics is not None:
+                diagnostics.failed(error, command="Page.getFrameTree")
             self.broken = True
             raise BrowserInteractionError("browser_unresponsive") from None
         except asyncio.CancelledError:

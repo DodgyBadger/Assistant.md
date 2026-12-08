@@ -33,6 +33,7 @@ from core.settings import (
 )
 from core.web.errors import WebUrlPolicyError
 
+from .action_diagnostics import ActionDiagnostics, current_action_diagnostics
 from .engine import BrowserEngine
 from .handoff import (
     BrowserHandoff,
@@ -831,10 +832,14 @@ class BrowserService:
                 retained.last_activity = self._loop.time()
 
     async def _close_after_failure(
-        self, key: tuple[str, str], error: BaseException
+        self,
+        key: tuple[str, str],
+        error: BaseException,
+        *,
+        action_id: str | None = None,
     ) -> None:
         try:
-            await self._close_key(key)
+            await self._close_key(key, action_id=action_id)
         except asyncio.CancelledError:
             if not isinstance(error, asyncio.CancelledError):
                 raise
@@ -933,47 +938,66 @@ class BrowserService:
             retained = self._sessions.get(key)
             if retained is None or not retained.session.is_usable():
                 raise BrowserInteractionError("stale_reference")
+            action_id = uuid4().hex
+            task = get_current_execution_task()
+            action_fields = {
+                "action_id": action_id,
+                "session_id": key[1],
+                "task_id": task.task_id if task else None,
+                "browser_id": retained.session.browser_id,
+                "page_id": retained.session.page_id,
+                "operation": operation,
+            }
             logger.add_sink("validation").info(
                 "Browser action started",
                 data={
                     "event": "browser_action_started",
                     "status": "started",
-                    "session_id": key[1],
-                    "browser_id": retained.session.browser_id,
-                    "operation": operation,
+                    **action_fields,
                 },
             )
-            retained.last_activity = self._loop.time()
+            diagnostics = ActionDiagnostics()
+            started_at = retained.last_activity = self._loop.time()
             try:
-                result = await retained.session.act(
-                    operation,
-                    reference,
-                    value,
-                    scroll_y,
-                    int(get_browser_navigation_timeout_seconds() * 1000),
-                )
+                token = current_action_diagnostics.set(diagnostics)
+                try:
+                    result = await retained.session.act(
+                        operation,
+                        reference,
+                        value,
+                        scroll_y,
+                        int(get_browser_navigation_timeout_seconds() * 1000),
+                        diagnostics,
+                    )
+                finally:
+                    current_action_diagnostics.reset(token)
                 logger.add_sink("validation").info(
                     "Browser action completed",
                     data={
                         "event": "browser_action_completed",
                         "status": "completed",
-                        "session_id": key[1],
-                        "browser_id": retained.session.browser_id,
-                        "operation": operation,
+                        **action_fields,
+                        **diagnostics.activity_metadata(),
+                        "elapsed_ms": round((self._loop.time() - started_at) * 1000),
                     },
                 )
                 return result
             except BaseException as error:
-                if retained.session.needs_disposal():
-                    await self._close_after_failure(key, error)
+                retire = retained.session.needs_disposal()
+                browser = retained.session.context.browser
+                if diagnostics.error_type is None:
+                    diagnostics.failed(error)
                 logger.add_sink("validation").info(
                     "Browser action failed",
                     data={
                         "event": "browser_action_failed",
                         "status": "failed",
-                        "session_id": key[1],
-                        "browser_id": retained.session.browser_id,
-                        "operation": operation,
+                        **action_fields,
+                        **diagnostics.activity_metadata(),
+                        "elapsed_ms": round((self._loop.time() - started_at) * 1000),
+                        "browser_connected": browser is not None
+                        and browser.is_connected(),
+                        "context_retirement_requested": retire,
                         "reason": (
                             error.reason
                             if isinstance(error, BrowserInteractionError)
@@ -981,6 +1005,8 @@ class BrowserService:
                         ),
                     },
                 )
+                if retire:
+                    await self._close_after_failure(key, error, action_id=action_id)
                 if isinstance(error, BrowserInteractionError) and error.reason in {
                     "action_uncertain",
                     "browser_unresponsive",
@@ -1181,14 +1207,18 @@ class BrowserService:
             raise
 
     async def _close_key(
-        self, key: tuple[str, str], outcome: HandoffStatus = "closed"
+        self,
+        key: tuple[str, str],
+        outcome: HandoffStatus = "closed",
+        *,
+        action_id: str | None = None,
     ) -> None:
         retained = self._sessions.pop(key, None)
         completed = False
         try:
             try:
                 if retained is not None:
-                    await self._release_retained(key, retained)
+                    await self._release_retained(key, retained, action_id=action_id)
             finally:
                 async with self._engine_lock:
                     if (
@@ -1230,7 +1260,7 @@ class BrowserService:
                 handoff.finish(outcome)
 
     async def _release_retained(
-        self, key: tuple[str, str], retained: _Retained
+        self, key: tuple[str, str], retained: _Retained, *, action_id: str | None = None
     ) -> None:
         await retained.stack.aclose()
         logger.add_sink("validation").info(
@@ -1241,6 +1271,7 @@ class BrowserService:
                 "session_id": key[1],
                 "principal_id": key[0],
                 "browser_id": retained.session.browser_id,
+                **({"action_id": action_id} if action_id is not None else {}),
             },
         )
 

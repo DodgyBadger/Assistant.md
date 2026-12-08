@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
+from playwright.async_api import CDPSession
 from pydantic_ai.messages import ToolReturn
 
 from validation.support.application import Application
+from validation.support.browser.actions import element, view
 from validation.support.browser.retained_site import browser_turn, retained_browser_site
 
 pytestmark = pytest.mark.scenario
@@ -208,3 +211,133 @@ async def test_delayed_post_requires_fresh_inspection_without_duplicate_submissi
             await browser_turn(
                 app, vault.name, "uncertain-inspection", operation="close"
             )
+
+
+async def test_action_navigation_deadline_reports_the_retained_context(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = app.vault("BrowserNavigationDiagnosticsVault")
+    await configure(app)
+    with retained_browser_site(app, monkeypatch) as site:
+        site.pages["/form"] = (
+            b'<form method="post" action="/submit"><button>Commit</button></form>'
+        )
+        site.submission_body = b'<main>Saved</main><script src="/slow-script"></script>'
+        session_id = "action-navigation-diagnostics"
+        original = view(
+            await browser_turn(app, vault.name, session_id, url=site.url("/form"))
+        )
+        try:
+            result = await browser_turn(
+                app,
+                vault.name,
+                session_id,
+                operation="click",
+                reference=element(original, "Commit"),
+            )
+            assert isinstance(result, ToolReturn)
+            assert result.metadata["reason"] == "action_uncertain"
+            assert site.script_requested.is_set()
+            started = app.events.select("browser_action_started")[0]["data"]
+            failure = app.events.select("browser_action_failed")[0]["data"]
+            assert failure["action_id"] == started["action_id"]
+            assert failure["phase"] == "navigation"
+            assert failure["dispatch"] == "acknowledged"
+            assert failure["main_frame_navigation_seen"] is True
+            assert failure["main_document_http_status"] == 200
+            assert failure["context_retirement_requested"] is False
+            assert not app.events.select("browser_context_closed")
+            current = view(await browser_turn(app, vault.name, session_id))
+            assert current["browser_id"] == original["browser_id"]
+            assert current["page_id"] == original["page_id"]
+            assert len(site.submissions) == 1
+        finally:
+            site.release_script.set()
+            await browser_turn(app, vault.name, session_id, operation="close")
+
+
+async def test_action_cleanup_deadline_identifies_command_and_retirement(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = app.vault("BrowserActionDiagnosticsVault")
+    await configure(app, "5")
+    private_marker = "synthetic-action-diagnostics-private-3051"
+    app.evidence.register_secret(private_marker)
+    with retained_browser_site(app, monkeypatch) as site:
+        site.pages["/form"] = (
+            b'<form method="post" action="/submit"><input name="name" value="'
+            + private_marker.encode()
+            + b'"><button>Commit</button></form>'
+        )
+        session_id = "action-cleanup-diagnostics"
+        first = view(
+            await browser_turn(app, vault.name, session_id, url=site.url("/form"))
+        )
+        complete = view(
+            await browser_turn(
+                app,
+                vault.name,
+                session_id,
+                operation="click",
+                reference=element(first, "Commit"),
+            )
+        )
+        assert complete["browser_id"] == first["browser_id"]
+        second = view(
+            await browser_turn(app, vault.name, session_id, url=site.url("/form"))
+        )
+        send = CDPSession.send
+
+        async def send_with_late_release(connection, method, params=None):
+            # Delay delivery of a real Chromium reply across the cleanup deadline.
+            response = await send(connection, method, params)
+            if method == "Runtime.releaseObjectGroup":
+                await asyncio.sleep(1.2)
+            return response
+
+        with monkeypatch.context() as protocol:
+            protocol.setattr(CDPSession, "send", send_with_late_release)
+            failed = await browser_turn(
+                app,
+                vault.name,
+                session_id,
+                operation="click",
+                reference=element(second, "Commit"),
+            )
+        assert isinstance(failed, ToolReturn)
+        assert failed.metadata["completion_uncertain"] is True
+        assert site.submissions == [{"name": private_marker}] * 2
+        missing = await browser_turn(app, vault.name, session_id)
+        assert isinstance(missing, ToolReturn)
+        assert missing.metadata["reason"] == "no_current_page"
+
+        records = [
+            json.loads(line).get("data", {})
+            for line in (app.root / "system" / "activity.log").read_text().splitlines()
+        ]
+        starts = [
+            row for row in records if row.get("event") == "browser_action_started"
+        ]
+        completed = next(
+            row for row in records if row.get("event") == "browser_action_completed"
+        )
+        failure = next(
+            row for row in records if row.get("event") == "browser_action_failed"
+        )
+        closed = next(
+            row for row in records if row.get("event") == "browser_context_closed"
+        )
+        assert completed["action_id"] == starts[0]["action_id"]
+        assert completed["main_frame_navigation_seen"] is True
+        assert completed["main_document_http_status"] == 200
+        assert failure["action_id"] == closed["action_id"] == starts[1]["action_id"]
+        assert failure["action_id"] != completed["action_id"]
+        assert failure["phase"] == "observation_cleanup"
+        assert failure["failed_command"] == "Runtime.releaseObjectGroup"
+        assert failure["error_type"] == "TimeoutError"
+        assert failure["dispatch"] == "acknowledged"
+        assert failure["context_retirement_requested"] is True
+        assert failure["browser_connected"] is True
+        assert failure["page_crashed"] is False
+        assert failure["elapsed_ms"] >= 1000
+        assert private_marker not in json.dumps(records)
