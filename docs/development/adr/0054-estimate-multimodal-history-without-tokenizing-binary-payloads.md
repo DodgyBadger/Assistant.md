@@ -40,4 +40,3 @@ An isolated probe with 24 synthetic images totaling approximately 12 MiB crossed
 - `core/utils/image_validation.py`
 - `core/chat/compaction.py`
 - `validation/scenarios/integration/core/test_chat_history_compaction.py`
-- [Investigation and validation record](../../../image-history-memory-investigation-plan.md)
