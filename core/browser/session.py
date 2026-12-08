@@ -23,6 +23,7 @@ from playwright.async_api import (
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from core.logger import UnifiedLogger
+from core.settings import get_browser_navigation_timeout_seconds
 from core.web.errors import WebUrlPolicyError
 from core.web.security import sanitize_url_for_log
 
@@ -68,6 +69,7 @@ class BrowserSession:
     selection_revision: int = 0
     human_io_pending: bool = False
     popup_notice: str = ""
+    last_popup_activity: float = field(default=0.0, init=False)
     _selected_popup: bool = False
     _popup_failed: bool = False
     _popup_authorized: bool = False
@@ -80,7 +82,7 @@ class BrowserSession:
     _candidate_key: str | None = None
     _disposing: bool = False
     _popup_preparation: asyncio.Task[None] | None = None
-    _popup_operations: BrowserOperations[None] = field(
+    _popup_operations: BrowserOperations[Response | None] = field(
         default_factory=BrowserOperations
     )
     _rejected_pages: WeakSet[Page] = field(default_factory=WeakSet)
@@ -142,6 +144,14 @@ class BrowserSession:
                 surface.viewer is not None and surface.viewer.pending
                 for surface in self.surfaces
             )
+        )
+
+    @property
+    def popup_navigation_in_progress(self) -> bool:
+        return (
+            self._popup_authorized
+            and self._popup_preparation is not None
+            and not self._popup_preparation.done()
         )
 
     def _selection_changed(self) -> None:
@@ -227,19 +237,30 @@ class BrowserSession:
                 committed = surface.page.url
                 if committed.split("#", 1)[0] != initial_url:
                     raise BrowserInputError("popup_not_allowed")
-                self._popup_authorized = True
-                self._popup_verified.set()
-                async with asyncio.timeout(3):
-                    await self._popup_operations.run(
-                        self._navigate_popup(surface, committed)
-                    )
+                target = committed
             else:
-                self._popup_authorized = True
-                self._popup_verified.set()
-                async with asyncio.timeout(3):
-                    await self._popup_operations.run(
-                        self._await_popup_navigation(surface)
-                    )
+                target = None
+            self._popup_authorized = True
+            self._popup_verified.set()
+            try:
+                await self._load_popup_document(surface.page, target)
+            except PlaywrightTimeoutError:
+                if self._disposing:
+                    return
+                # The verified window's website missed its navigation budget.
+                # Preserve the original window once popup closure is confirmed.
+                await self._close_popup_page(surface.page)
+                self.popup_notice = "navigation_timeout"
+                UnifiedLogger(tag="browser-runtime").info(
+                    "Browser sign-in window navigation timed out",
+                    data={
+                        "event": "browser_popup_navigation_timeout",
+                        "status": "closed",
+                        "browser_id": self.browser_id,
+                        "page_id": surface.page_id,
+                    },
+                )
+                return
             if (
                 self.popup is not surface
                 or not self.popup_enabled
@@ -269,20 +290,31 @@ class BrowserSession:
                     "error_type": type(error).__name__,
                 },
             )
+        finally:
+            if self._popup_authorized:
+                self.last_popup_activity = asyncio.get_running_loop().time()
 
     async def _prepare_popup_surface(self, surface: BrowserSurface) -> None:
         await surface.page.set_viewport_size({"width": 1280, "height": 800})
         await surface.prepare(self.browser_id)
 
-    async def _await_popup_navigation(self, surface: BrowserSurface) -> None:
-        await surface.page.wait_for_url(
-            lambda url: urlsplit(url).scheme in {"http", "https"},
-            wait_until="commit",
-            timeout=3000,
-        )
-
-    async def _navigate_popup(self, surface: BrowserSurface, url: str) -> None:
-        await surface.page.goto(url, wait_until="commit", timeout=3000)
+    async def _load_popup_document(self, page: Page, url: str | None) -> None:
+        timeout = get_browser_navigation_timeout_seconds()
+        timeout_ms = max(1, int(timeout * 1000))
+        # A driver that misses its own deadline remains a control-plane failure.
+        async with asyncio.timeout(timeout + 1):
+            if url is not None:
+                await self._popup_operations.run(
+                    page.goto(url, wait_until="commit", timeout=timeout_ms)
+                )
+            else:
+                await self._popup_operations.run(
+                    page.wait_for_url(
+                        lambda target: urlsplit(target).scheme in {"http", "https"},
+                        wait_until="commit",
+                        timeout=timeout_ms,
+                    )
+                )
 
     async def _bootstrap_page(self, route: Route, key: str) -> None:
         # SDK Page events wait for the initial navigation to commit. Supply a
@@ -430,6 +462,8 @@ class BrowserSession:
         if surface is None:
             return
         if self._popup_preparation is not None:
+            if not self._popup_preparation.done() and not surface.page.is_closed():
+                raise BrowserInputError("browser_busy")
             async with asyncio.timeout(4):
                 await asyncio.shield(self._popup_preparation)
         if self._popup_failed:
@@ -438,7 +472,7 @@ class BrowserSession:
             try:
                 async with asyncio.timeout(4):
                     await surface.dispose()
-                if self._popup_operations.pending:
+                if not await self._popup_operations.settled():
                     raise RuntimeError("Popup initialization has not settled")
             except BaseException:
                 self._popup_failed = True
@@ -452,12 +486,15 @@ class BrowserSession:
     async def close_popup(self) -> None:
         if self.popup is not None:
             try:
-                async with asyncio.timeout(3):
-                    await self._popup_operations.run(self.popup.page.close())
+                await self._close_popup_page(self.popup.page)
                 await self.sync_popup()
             except BaseException:
                 self._popup_failed = True
                 raise
+
+    async def _close_popup_page(self, page: Page) -> None:
+        async with asyncio.timeout(3):
+            await self._popup_operations.run(page.close())
 
     async def read(self, url: str, timeout_ms: int) -> BrowserView:
         page = self.page
@@ -632,6 +669,12 @@ class BrowserSession:
                         *(asyncio.shield(task) for task in self._bootstrap_jobs)
                     )
             if self._popup_preparation is not None:
+                if (
+                    self.popup_navigation_in_progress
+                    and self.popup is not None
+                    and not self.popup.page.is_closed()
+                ):
+                    await self._close_popup_page(self.popup.page)
                 async with asyncio.timeout(7):
                     await asyncio.shield(self._popup_preparation)
         finally:

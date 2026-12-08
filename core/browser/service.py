@@ -1416,10 +1416,12 @@ class BrowserService:
     async def _expire_key_if_idle(self, key: tuple[str, str]) -> bool:
         """Caller owns the chat lock; check the live deadline before reuse."""
         retained = self._sessions.get(key)
-        if retained is None or (
-            self._loop.time() - retained.last_activity
-            < get_browser_idle_timeout_seconds()
-        ):
+        if retained is None or retained.session.popup_navigation_in_progress:
+            return False
+        last_activity = max(
+            retained.last_activity, retained.session.last_popup_activity
+        )
+        if self._loop.time() - last_activity < get_browser_idle_timeout_seconds():
             return False
         await self._close_key(key, "expired")
         logger.add_sink("validation").info(

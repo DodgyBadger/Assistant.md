@@ -3,18 +3,143 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
 from validation.support.application import Application
 from validation.support.browser.human_transport import (
     claimed_browser,
+    driver_processes,
     frame_metadata,
     fresh_frame,
 )
-from validation.support.browser.retained_site import browser_turn
+from validation.support.browser.retained_site import browser_turn, wait_processes_gone
 
 pytestmark = pytest.mark.scenario
+SLOW_SIGN_IN = (
+    b"<style>body{margin:0}button{position:absolute;left:20px;top:20px;width:180px;height:40px}</style>"
+    b"<button onclick=\"window.open('/slow','sign-in')\">Sign in</button>"
+    b"<script>fetch('/prime')</script>"
+)
+
+
+@pytest.mark.parametrize("timely", [True, False])
+async def test_slow_popup_navigation_preserves_the_original_session(
+    app: Application, monkeypatch: pytest.MonkeyPatch, timely: bool
+) -> None:
+    session_id = "slow-popup"
+    async with claimed_browser(
+        app, monkeypatch, session_id=session_id, html=SLOW_SIGN_IN
+    ) as (
+        site,
+        client,
+        operation,
+        path,
+        state,
+    ):
+        assert (
+            app.request(
+                "/api/system/settings/general/browser_navigation_timeout_seconds",
+                "PUT",
+                {"value": "8" if timely else "2"},
+            ).status_code
+            == 200
+        )
+        site.pages["/slow"] = b"<main>Provider sign-in</main>"
+        frame = await fresh_frame(client, path)
+        assert (
+            await client.post(
+                path + "/input", json={**frame, "kind": "click", "x": 50, "y": 40}
+            )
+        ).status_code == 200
+        try:
+            assert await asyncio.to_thread(site.slow_started.wait, 5)
+            if timely:
+                assert (
+                    app.request(
+                        "/api/system/settings/general/browser_idle_timeout_seconds",
+                        "PUT",
+                        {"value": "3"},
+                    ).status_code
+                    == 200
+                )
+                await asyncio.sleep(4.2)
+                pending = await client.get(path + "/frame")
+                assert pending.status_code == 409
+                assert pending.json()["detail"] == "browser_busy"
+                site.release_slow.set()
+            async with asyncio.timeout(7):
+                while True:
+                    response = await client.get(path + "/frame")
+                    if response.status_code == 200:
+                        if timely and response.headers["x-browser-window"] == "sign_in":
+                            break
+                        if (
+                            not timely
+                            and response.headers["x-browser-popup-notice"]
+                            == "navigation_timeout"
+                        ):
+                            assert (
+                                response.headers["x-browser-page"] == state["page_id"]
+                            )
+                            assert not response.headers["x-browser-popup"]
+                            break
+                    else:
+                        assert response.status_code == 409
+                        assert response.json()["detail"] in {
+                            "browser_busy",
+                            "frame_unavailable",
+                        }
+                    await asyncio.sleep(0.05)
+            frame_metadata(response)
+            assert (await client.post(path + "/return")).status_code == 200
+            assert isinstance(await operation, str)
+            signed_in = await browser_turn(
+                app, "BrowserTransportBoundaryVault", session_id, url=site.url("/state")
+            )
+            assert isinstance(signed_in, str)
+            observation = json.loads(signed_in)
+            assert observation["browser_id"] == state["browser_id"]
+            assert observation["page_id"] == state["page_id"]
+            assert observation["text"] == "Signed in"
+        finally:
+            site.release_slow.set()
+
+
+async def test_ending_handoff_reaps_a_loading_sign_in_popup(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with claimed_browser(
+        app, monkeypatch, session_id="end-slow-popup", html=SLOW_SIGN_IN
+    ) as (site, client, operation, path, _):
+        assert (
+            app.request(
+                "/api/system/settings/general/browser_navigation_timeout_seconds",
+                "PUT",
+                {"value": "30"},
+            ).status_code
+            == 200
+        )
+        frame = await fresh_frame(client, path)
+        assert (
+            await client.post(
+                path + "/input", json={**frame, "kind": "click", "x": 50, "y": 40}
+            )
+        ).status_code == 200
+        try:
+            assert await asyncio.to_thread(site.slow_started.wait, 5)
+            _, owned = driver_processes()
+            async with asyncio.timeout(7):
+                closed = await client.post(path + "/close")
+            assert closed.status_code == 200
+            assert closed.json()["status"] == "closed"
+            assert not site.release_slow.is_set()
+            await wait_processes_gone(owned)
+            await asyncio.gather(operation, return_exceptions=True)
+            assert operation.cancelled()
+        finally:
+            site.release_slow.set()
 
 
 async def test_human_sign_in_popup_restores_original_page_and_authentication(

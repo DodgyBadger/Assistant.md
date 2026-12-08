@@ -3701,8 +3701,10 @@
       "path": "scenarios/integration/core/test_browser_popup.py",
       "kind": "behavioral",
       "coverage_status": "registered_pending_parity_review",
-      "sha256": "d9acf8390a4631c73fc5579b21b210a218eb667205941426fbd524ab0d0ec154",
+      "sha256": "464a7594841cb7677f55e16c26abf05b917ce541a400ce8363ccfb4389d3a2b5",
       "tests": [
+        "test_slow_popup_navigation_preserves_the_original_session",
+        "test_ending_handoff_reaps_a_loading_sign_in_popup",
         "test_human_sign_in_popup_restores_original_page_and_authentication",
         "test_extra_and_nested_popups_make_no_initial_website_request",
         "test_initial_post_popup_is_not_replayed_as_a_get_or_submitted",
@@ -3718,8 +3720,9 @@
     {
       "path": "scenarios/integration/core/test_browser_resource_loading.py",
       "kind": "behavioral",
-      "sha256": "d6bee8a1df5eb5d02cebdf000702e6011447c4835dd795bcc2f463357acdea6b",
+      "sha256": "fba4d683b94f0c330f761d31272e4ee2c79c84965bc757f4ec79ecf91bbfe6d0",
       "tests": [
+        "test_slow_upstream_connection_uses_the_navigation_budget",
         "test_post_human_navigation_applies_a_burst_of_public_stylesheets",
         "test_shared_dns_validates_each_url_and_does_not_cache_or_cancel_other_callers",
         "test_shared_dns_bounds_actual_jobs_and_waiting_callers_after_cancellation"

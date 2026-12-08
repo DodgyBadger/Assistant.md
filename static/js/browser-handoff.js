@@ -276,6 +276,7 @@
             const popupNotice = headers.get('X-Browser-Popup-Notice');
             if (popupNotice === 'unsupported_navigation') run.notice = 'This sign-in window could not be opened. Try another sign-in method.';
             if (popupNotice === 'popup_limit') run.notice = 'Only one sign-in window can be open at a time.';
+            if (popupNotice === 'navigation_timeout') run.notice = 'The sign-in window took too long to load and closed. You can try opening it again.';
             run.popupId = popupId;
             run.framePageId = metadata.page_id;
             run.selectionRevision = selectionRevision;

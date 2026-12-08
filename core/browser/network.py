@@ -16,6 +16,7 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 from core.logger import UnifiedLogger
+from core.settings import get_browser_navigation_timeout_seconds
 from core.web.errors import WebUrlPolicyError
 from core.web.security import resolve_public_url, validate_public_url
 
@@ -173,11 +174,14 @@ class BrowserEgress:
                 url = f"http://{formatted}:{port}/"
                 if urlsplit(url).hostname != host.lower():
                     raise BrowserNetworkError("invalid_host")
-                _, addresses = await self.resolver.resolve(url)
-                # Do not pass the hostname to the connector: a second DNS lookup
-                # could produce a private destination after policy approval.
-                address = ipaddress.ip_address(addresses[0])
-                family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+            _, addresses = await self.resolver.resolve(url)
+            # Keep destination admission and the local handshake separate from
+            # the user-configured wait for an upstream connection.
+            navigation_timeout = get_browser_navigation_timeout_seconds()
+            # Dial the validated literal to avoid a second DNS lookup.
+            address = ipaddress.ip_address(addresses[0])
+            family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+            async with asyncio.timeout(max(10, navigation_timeout)):
                 incoming, upstream = await asyncio.open_connection(
                     str(address), port, family=family
                 )
@@ -185,7 +189,13 @@ class BrowserEgress:
                 writer.write(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
                 await writer.drain()
                 established = True
-            await _relay(reader, writer, incoming, upstream)
+            await _relay(
+                reader,
+                writer,
+                incoming,
+                upstream,
+                idle_timeout=max(60, navigation_timeout),
+            )
         except (
             WebUrlPolicyError,
             BrowserNetworkError,
@@ -260,6 +270,8 @@ async def _relay(
     client_writer: asyncio.StreamWriter,
     remote: asyncio.StreamReader,
     remote_writer: asyncio.StreamWriter,
+    *,
+    idle_timeout: float,
 ) -> None:
     last_activity = asyncio.get_running_loop().time()
 
@@ -278,7 +290,9 @@ async def _relay(
 
     async def idle_deadline() -> None:
         while True:
-            remaining = 60 - (asyncio.get_running_loop().time() - last_activity)
+            remaining = idle_timeout - (
+                asyncio.get_running_loop().time() - last_activity
+            )
             if remaining <= 0:
                 raise TimeoutError("Browser tunnel is idle")
             await asyncio.sleep(remaining)

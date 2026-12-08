@@ -8,9 +8,54 @@ import time
 import pytest
 
 from validation.support.browser.human_transport import claimed_browser, fresh_frame
-from validation.support.browser.retained_site import browser_turn
+from validation.support.browser.retained_site import (
+    PUBLIC_IP,
+    browser_turn,
+    retained_browser_site,
+)
 
 pytestmark = pytest.mark.scenario
+
+
+async def test_slow_upstream_connection_uses_the_navigation_budget(app, monkeypatch):
+    vault = app.vault("SlowBrowserConnectionVault")
+    await app.start()
+    for key, value in (
+        ("browser_min_memory_headroom_mb", "0"),
+        ("browser_navigation_timeout_seconds", "18"),
+    ):
+        assert (
+            app.request(
+                f"/api/system/settings/general/{key}", "PUT", {"value": value}
+            ).status_code
+            == 200
+        )
+    with retained_browser_site(app, monkeypatch) as site:
+        connect = asyncio.open_connection
+        entered = asyncio.Event()
+
+        async def slow_upstream(host=None, port=None, **options):
+            # Only the external dial is delayed. Socket pinning, the SOCKS
+            # exchange, the Chromium navigation and real HTTP stay in the loop.
+            if host == PUBLIC_IP and port == site.port:
+                entered.set()
+                await asyncio.sleep(10.5)
+            return await connect(host, port, **options)
+
+        with monkeypatch.context() as transport:
+            transport.setattr(asyncio, "open_connection", slow_upstream)
+            opened = await browser_turn(
+                app, vault.name, "slow-upstream", url=site.url("/prime")
+            )
+        assert entered.is_set()
+        assert isinstance(opened, str), getattr(opened, "metadata", None)
+        signed_in = await browser_turn(
+            app, vault.name, "slow-upstream", url=site.url("/state")
+        )
+        assert isinstance(signed_in, str)
+        observation = json.loads(signed_in)
+        assert observation["browser_id"] == json.loads(opened)["browser_id"]
+        assert observation["text"] == "Signed in"
 
 
 async def test_post_human_navigation_applies_a_burst_of_public_stylesheets(
