@@ -450,22 +450,27 @@ async def test_desktop_handoff_can_close_reopen_sign_in_and_resume_same_chat_tas
                 assert len(calls) == 2 and site.submissions == []
                 assert len(returns) == 1
                 # Reload while human control is held: replay restores the link,
-                # and reopening reclaims only the same current generation.
+                # then delay reattachment until the user has reopened the viewer.
                 await page.reload()
                 await page.locator("#vault-selector").select_option(
                     browser_app.vault.name
                 )
-                await page.get_by_role(
-                    "button", name="Open chat settings", exact=True
-                ).click()
-                await page.locator("[data-session-browser-row-id]").first.click()
-                await expect(link).to_be_enabled()
-                await link.click()
                 modal = page.get_by_role("dialog", name="Browser", exact=True)
-                await expect(modal).to_be_visible()
                 handback = modal.get_by_role(
                     "button", name="Return control", exact=True
                 )
+                task_url = f"{browser_app.url}/api/chat/tasks/{claimed_view['task_id']}"
+                async with hold_delivery(
+                    page, app, f"{task_url}/replay-snapshot", first_only=True
+                ) as replay:
+                    await load_thread(page, browser_app, session_id)
+                    await asyncio.wait_for(replay.held.wait(), 10)
+                    await expect(link).to_be_enabled()
+                    await link.click()
+                    await expect(handback).to_be_enabled()
+                    async with page.expect_request(f"{task_url}/events*"):
+                        replay.release.set()
+                await expect(modal).to_be_visible()
                 await expect(handback).to_be_enabled()
                 await modal.get_by_label("Browser keyboard input").press("Enter")
                 async with asyncio.timeout(10):

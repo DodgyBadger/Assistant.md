@@ -106,7 +106,7 @@
     {
       "path": "scenarios/browser/test_explorer_hardening.py",
       "kind": "behavioral",
-      "sha256": "b7ad0c9ff58a35ca590b1fceb1ffa43068e5317033c33763130f2a74dca3d7b6",
+      "sha256": "cdbcf09918eb87b087c7d102702116c59cfc40cced8f82c71eea156cf3244029",
       "tests": [
         "test_preserved_dock_follows_current_session_workspace_and_new_chat",
         "test_overlay_escape_cannot_dismiss_an_inflight_confirmed_delete",
@@ -191,7 +191,7 @@
     {
       "path": "scenarios/browser/test_saved_prompts_browser.py",
       "kind": "behavioral",
-      "sha256": "bf624e20677868d5fde2b4725e6f3ff0625fd4450e125ecc1de106dc9efd3526",
+      "sha256": "c0425eb2a8c19184199d4e7d1b784f2b4a8b85953dfcb5ad3b8846316931f76b",
       "tests": [
         "test_saved_prompt_inserts_without_consuming_draft_or_attachments",
         "test_saved_prompt_only_enters_model_context_after_explicit_send_and_stop_stays_available",
@@ -3685,7 +3685,7 @@
     {
       "path": "scenarios/browser/test_browser_handoff_ui.py",
       "kind": "behavioral",
-      "sha256": "e42157f19cf8b07056333a0f0b988577712665b1cf8ade5d58870b65f4d26c9d",
+      "sha256": "884b16ef0b3f13dbd8e772185c1072c003ec5d04f57ecd9acc843e83816211f4",
       "tests": [
         "test_desktop_handoff_can_close_reopen_sign_in_and_resume_same_chat_task",
         "test_sign_in_window_uses_same_modal_and_restores_original_chat_browser",

@@ -158,7 +158,9 @@ async def test_late_library_cannot_insert_into_another_session_and_reopening_rea
         )
     await load_thread(ui, browser_app, "first")
     # Finish automatic availability discovery before delaying the explicit menu read.
-    await ui.wait_for_load_state("networkidle")
+    await expect(ui.locator("#send-btn")).to_have_attribute(
+        "aria-description", re.compile(".+")
+    )
     async with hold_delivery(
         ui, browser_app.app, "**/saved-prompts?*", first_only=True
     ) as held:
@@ -172,6 +174,9 @@ async def test_late_library_cannot_insert_into_another_session_and_reopening_rea
     browser_app.app.write(
         browser_app.vault, "Project/prompts.md", "## Updated\nUpdated body"
     )
+    await expect(ui.locator("#send-btn")).to_have_attribute(
+        "aria-description", re.compile(".+")
+    )
     await open_saved_prompts(ui)
     await ui.get_by_role("menuitem", name="Updated", exact=True).click()
     await expect(ui.locator("#chat-input")).to_have_value("Second draftUpdated body")
@@ -181,8 +186,6 @@ async def test_late_library_cannot_insert_into_another_session_and_reopening_rea
         "OtherProject/prompts.md",
         "## Different\nOther workspace body",
     )
-    # Finish automatic availability discovery before delaying the explicit menu read.
-    await ui.wait_for_load_state("networkidle")
     async with hold_delivery(
         ui, browser_app.app, "**/saved-prompts?*", first_only=True
     ) as held:

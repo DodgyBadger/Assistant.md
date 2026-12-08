@@ -512,7 +512,7 @@
             active = run;
             const on = (target, name, listener, options = {}) => target.addEventListener(name, listener, { ...options, signal: run.listeners.signal });
             on(dialog.querySelector('[data-close]'), 'click', () => close(run));
-            on(dialog.querySelector('[data-end]'), 'click', () => { void endSession(context); });
+            on(run.end, 'click', () => { void endSession(run.context); });
             on(dialog, 'cancel', (event) => { event.preventDefault(); close(run); });
             on(run.handback, 'click', () => { void handback(run); });
             const hideMenu = () => { run.menu.hidden = true; run.more.setAttribute('aria-expanded', 'false'); };
@@ -634,12 +634,22 @@
                 rank(view.status) < rank(latest.browserHandoff.status)) return;
             const newest = !connected(latest, state.sessionId) || latest === context ||
                 sameGeneration(latest.browserHandoff, view) || ACTIVE.has(view.status) || view.status === 'stopped';
+            let adoptedRun = null;
             if (newest) {
                 ++revision;
                 lookup?.abort();
                 lookup = null;
                 if (recovery && recovery !== context) {
-                    if (active?.context === recovery) close(active);
+                    if (active?.context === recovery) {
+                        if (connected(recovery, state.sessionId) && sameGeneration(active.view, view) &&
+                            ACTIVE.has(view.status)) {
+                            // Task replay replaces the temporary chat message while its viewer may already be open.
+                            adoptedRun = active;
+                            active.context = context;
+                        } else {
+                            close(active);
+                        }
+                    }
                     recovery.messageDiv.remove();
                     recovery = null;
                 }
@@ -661,6 +671,7 @@
                 context.artifactList.append(notice, button);
                 context.browserHandoffNotice = notice;
             }
+            if (adoptedRun) adoptedRun.opener = context.browserHandoffButton;
             const stopped = view.status === 'stopped';
             context.browserHandoffButton.hidden = view.status === 'returned';
             context.browserHandoffButton.textContent = stopped ? 'End browser session' : ACTIVE.has(view.status) ? 'Open browser' : 'Browser session ended';

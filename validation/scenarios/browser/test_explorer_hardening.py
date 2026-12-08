@@ -172,11 +172,12 @@ async def test_older_workspace_save_cannot_replace_new_session_context(browser_a
     await explorer.get_by_role("button", name="Use split view", exact=True).click()
     await explorer.get_by_role("button", name="Workspace view", exact=True).click()
     await explorer.get_by_role("checkbox", name="Select C", exact=True).check()
+    workspace_url = browser_app.url + "/api/chat/sessions/first/workspace"
     # Only response timing changes; the old session's real workspace write commits.
     async with hold_delivery(
         ui,
         browser_app.app,
-        browser_app.url + "/api/chat/sessions/first/workspace",
+        workspace_url,
         method="PATCH",
     ) as gate:
         await explorer.get_by_role(
@@ -185,8 +186,10 @@ async def test_older_workspace_save_cannot_replace_new_session_context(browser_a
         await asyncio.wait_for(gate.held.wait(), 15)
         await load_thread(ui, browser_app, "second")
         await expect(ui.locator("#workspace-path-input")).to_have_value("B")
-        gate.release.set()
-    await ui.wait_for_load_state("networkidle")
+        async with ui.expect_request_finished(
+            lambda request: request.method == "PATCH" and request.url == workspace_url
+        ):
+            gate.release.set()
     await expect(ui.locator("#workspace-path-input")).to_have_value("B")
     await explorer.get_by_role("button", name="Workspace view", exact=True).click()
     await expect(
@@ -218,11 +221,12 @@ async def test_older_workspace_save_cannot_replace_a_newer_same_session_choice(
     await explorer.get_by_role("button", name="Use split view", exact=True).click()
     await explorer.get_by_role("button", name="Workspace view", exact=True).click()
     await explorer.get_by_role("checkbox", name="Select C", exact=True).check()
+    workspace_url = browser_app.url + "/api/chat/sessions/first/workspace"
     # Both writes execute normally. Only the first response is delivered late.
     async with hold_delivery(
         ui,
         browser_app.app,
-        browser_app.url + "/api/chat/sessions/first/workspace",
+        workspace_url,
         method="PATCH",
         first_only=True,
     ) as gate:
@@ -236,8 +240,13 @@ async def test_older_workspace_save_cannot_replace_a_newer_same_session_choice(
             "button", name="Set as workspace", exact=True
         ).click()
         await expect(ui.locator("#workspace-path-input")).to_have_value("D")
-        gate.release.set()
-    await ui.wait_for_load_state("networkidle")
+        await expect(
+            explorer.get_by_role("button", name="Workspace view", exact=True)
+        ).to_have_attribute("data-vault-explorer-location", "D")
+        async with ui.expect_request_finished(
+            lambda request: request.method == "PATCH" and request.url == workspace_url
+        ):
+            gate.release.set()
     await expect(ui.locator("#workspace-path-input")).to_have_value("D")
     response = await browser_app.app.request_async(
         "/api/chat/sessions/first", params={"vault_name": browser_app.vault.name}
