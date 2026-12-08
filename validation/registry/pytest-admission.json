@@ -57,7 +57,7 @@
     },
     {
       "path": "scenarios/browser/test_configuration_browser.py",
-      "sha256": "1aa2c2d1e88d83e184c02f26c5bab6e674e407fbb584ba966d21cccaa38f3725",
+      "sha256": "153785274e4bc83e8ff345b291b8f25c13092eb112a867eb88a36ac92cb38919",
       "kind": "behavioral",
       "tests": [
         "test_invalid_numeric_input_cannot_mutate_saved_setting",

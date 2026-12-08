@@ -49,6 +49,8 @@ The three scenarios now expect version 11. The oldest-schema fixture includes a 
 
 Eight browser scenarios still expect `browser_max_calls_per_turn` to default to four. The branch intentionally uses zero to mean unlimited. Use explicit initial settings where the test is about draft preservation or a stale response, and assert the current default where it is about restoring defaults. Keep the save, reload, cancellation and reset expectations.
 
+The eight affected scenarios and the rest of the configuration file passed on Chromium, 21 cases in `validation/runs/pytest_20261208_162359_a45728b40b/report.md`. The failed-save case uses an explicit saved override and the pending-editor reset case delays a read containing a different saved value. Reset assertions use the current unlimited value. Structural inventory, 34 policy checks, Ruff, Black, and the diff check passed. The updates were limited to validation and this plan.
+
 ## 5. Diagnose browser synchronization failures
 
 Two workspace cases and one saved-prompt case timed out waiting for `networkidle`. Both workspace cases reproduced on a targeted current-lock rerun, and one workspace case plus the saved-prompt case reproduced under the old lock. Check which specific response or client transition needs to settle for each assertion. Preserve the gated response ordering and the actual stale-write or stale-selection invariant when replacing broad readiness waits. Separately reproduce the direct-revise handoff reopen failure near the session reload, which passed on a targeted rerun. Use the retained browser trace and task events to distinguish a stale claim from a timing issue.

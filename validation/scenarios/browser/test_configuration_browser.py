@@ -14,6 +14,7 @@ from validation.support.browser.browser_fullstack import (
 from validation.support.browser.browser_journeys import open_settings
 
 pytestmark = pytest.mark.scenario
+UNLIMITED_BROWSER_CALLS = "0"
 
 
 def entry(application, key):
@@ -75,6 +76,8 @@ async def test_ordered_pdf_strategies_reorder_remove_and_readd_durably(browser_a
 
 async def test_failed_save_preserves_draft_and_retry_uses_real_service(browser_app, ui):
     key = "browser_max_calls_per_turn"
+    saved_value = "9"
+    setting(browser_app.app, key, saved_value)
     card = await open_settings(ui, browser_app.url, key)
     await card.get_by_role("button", name="Edit setting", exact=True).click()
     await ui.get_by_label(key, exact=True).fill("7")
@@ -88,7 +91,7 @@ async def test_failed_save_preserves_draft_and_retry_uses_real_service(browser_a
         await expect(ui.get_by_label(key, exact=True)).to_be_enabled()
         await expect(ui.locator("#settings-feedback")).to_contain_text("Failed to save")
         await expect(ui.get_by_label(key, exact=True)).to_have_value("7")
-        assert entry(browser_app, key)["value"] == "4"
+        assert entry(browser_app, key)["value"] == saved_value
         assert len(dropped) == 1
     await card.get_by_role("button", name="Save setting", exact=True).click()
     await expect(
@@ -99,6 +102,7 @@ async def test_failed_save_preserves_draft_and_retry_uses_real_service(browser_a
 
 async def test_global_reset_cancels_a_pending_real_editor_read(browser_app, ui):
     key = "browser_max_calls_per_turn"
+    setting(browser_app.app, key, "9")
     card = await open_settings(ui, browser_app.url, key)
     async with hold_delivery(
         ui, browser_app.app, browser_app.url + "/api/system/settings/general"
@@ -115,7 +119,7 @@ async def test_global_reset_cancels_a_pending_real_editor_read(browser_app, ui):
     await expect(
         card.get_by_role("button", name="Edit setting", exact=True)
     ).to_be_visible()
-    assert entry(browser_app, key)["value"] == "4"
+    assert entry(browser_app, key)["value"] == UNLIMITED_BROWSER_CALLS
 
 
 async def test_global_defaults_cancel_then_restore_discards_draft_and_updates_values(
@@ -135,8 +139,8 @@ async def test_global_defaults_cancel_then_restore_discards_draft_and_updates_va
     await expect(
         card.get_by_role("button", name="Edit setting", exact=True)
     ).to_be_visible()
-    assert entry(browser_app, key)["value"] == "4"
-    await expect(card.get_by_text("4", exact=True)).to_be_visible()
+    assert entry(browser_app, key)["value"] == UNLIMITED_BROWSER_CALLS
+    await expect(card.get_by_text(UNLIMITED_BROWSER_CALLS, exact=True)).to_be_visible()
 
 
 async def test_settings_unlock_before_slow_metadata_refresh(browser_app, ui):
@@ -157,7 +161,7 @@ async def test_settings_unlock_before_slow_metadata_refresh(browser_app, ui):
         await expect(
             card.get_by_role("button", name="Use default", exact=True)
         ).to_have_count(0)
-        assert entry(browser_app, key)["value"] == "4"
+        assert entry(browser_app, key)["value"] == UNLIMITED_BROWSER_CALLS
         gate.release.set()
 
 
@@ -293,7 +297,7 @@ async def test_restoring_one_default_preserves_another_unsaved_setting(browser_a
     await expect(ui.get_by_label("max_concurrent_delegates", exact=True)).to_have_value(
         "7"
     )
-    assert entry(browser_app, key)["value"] == "4"
+    assert entry(browser_app, key)["value"] == UNLIMITED_BROWSER_CALLS
     assert entry(browser_app, "max_concurrent_delegates")["value"] != "7"
 
 
@@ -324,7 +328,7 @@ async def test_old_metadata_completion_cannot_unlock_newer_pending_mutation(
     await expect(
         card.get_by_role("button", name="Use default", exact=True)
     ).to_have_count(0)
-    assert entry(browser_app, key)["value"] == "4"
+    assert entry(browser_app, key)["value"] == UNLIMITED_BROWSER_CALLS
 
 
 @pytest.mark.parametrize(
@@ -392,9 +396,11 @@ async def test_global_defaults_finish_after_older_reads_with_fresh_values(
         # waiting. The older read cannot undo the reset or its completion notice.
         ui.once("dialog", lambda dialog: dialog.accept())
         await ui.get_by_role("button", name="Use defaults", exact=True).click()
-        await expect(card.get_by_text("4", exact=True)).to_be_visible()
+        await expect(
+            card.get_by_text(UNLIMITED_BROWSER_CALLS, exact=True)
+        ).to_be_visible()
         gate.release.set()
-    await expect(card.get_by_text("4", exact=True)).to_be_visible()
+    await expect(card.get_by_text(UNLIMITED_BROWSER_CALLS, exact=True)).to_be_visible()
     await expect(ui.locator("#settings-feedback")).to_contain_text(
         "default", ignore_case=True
     )
@@ -440,7 +446,7 @@ async def test_global_defaults_discard_setting_model_and_provider_drafts(
     await expect(
         ui.get_by_role("button", name="Save provider", exact=True)
     ).to_have_count(0)
-    assert entry(browser_app, key)["value"] == "4"
+    assert entry(browser_app, key)["value"] == UNLIMITED_BROWSER_CALLS
     assert "unsaved-browser-alias" not in str(
         browser_app.app.request("/api/system/models").json()
     )
