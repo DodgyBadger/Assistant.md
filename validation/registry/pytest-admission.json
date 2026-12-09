@@ -3818,9 +3818,10 @@
     },
     {
       "path": "scenarios/integration/core/test_chat_image_trim.py",
-      "sha256": "018a2cb5fccc15d8ef2d43a0a73314ffcccd01d0309ff8e200d5fd5cfdbfc2ef",
+      "sha256": "96bb01f32c958cbaa12c055d987b5c4c1d25372270cc3446c87e1f7ca3f05fb4",
       "kind": "behavioral",
       "tests": [
+        "test_chat_compaction_delays_task_admission_until_sqlite_finishes",
         "test_image_trim_preserves_history_shared_owners_and_reclaims_disk"
       ]
     }

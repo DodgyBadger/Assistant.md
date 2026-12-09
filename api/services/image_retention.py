@@ -1,5 +1,6 @@
 """Authorized preview, expiry and explicit physical database compaction."""
 
+import asyncio
 import shutil
 import sqlite3
 import time
@@ -11,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from core.chat.image_retention import StaleImageTrimPreview, trim_images
 from core.database import connect_sqlite_from_system_db
 from core.identity import require_current_execution_authority
+from core.runtime.execution_tasks import ExecutionMaintenanceBusy
 from core.runtime.image_memory import ImageMaintenanceBusy
 from core.runtime.paths import get_system_root
 from core.runtime.state import get_runtime_context
@@ -113,13 +115,30 @@ def _database_bytes(path: Path) -> int:
 
 async def compact_chat_image_database() -> ImageDatabaseCompactResponse:
     runtime = get_runtime_context()
-    if await runtime.task_coordinator.has_active_tasks():
-        raise APIException(
-            409,
-            "ChatDatabaseBusy",
-            "Wait for active work to finish before compacting chat storage.",
-        )
-    return await run_in_threadpool(_compact_chat_image_database)
+
+    async def compact_when_idle() -> ImageDatabaseCompactResponse:
+        try:
+            async with runtime.task_coordinator.exclusive_maintenance():
+                return await run_in_threadpool(_compact_chat_image_database)
+        except ExecutionMaintenanceBusy:
+            _log_maintenance_refusal("chat_database_compaction_refused", "active_work")
+            raise APIException(
+                409,
+                "ChatDatabaseBusy",
+                "Wait for active work to finish before compacting chat storage.",
+            ) from None
+
+    # SQLite continues in the worker if the HTTP caller stops waiting.
+    operation = asyncio.create_task(compact_when_idle())
+    operation.add_done_callback(_observe_compaction_result)
+    return await asyncio.shield(operation)
+
+
+def _observe_compaction_result(
+    operation: asyncio.Task[ImageDatabaseCompactResponse],
+) -> None:
+    if not operation.cancelled():
+        operation.exception()
 
 
 def _compact_chat_image_database() -> ImageDatabaseCompactResponse:

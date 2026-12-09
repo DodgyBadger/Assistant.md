@@ -257,6 +257,10 @@ class _ExecutionTaskRecord:
         )
 
 
+class ExecutionMaintenanceBusy(RuntimeError):
+    """Existing execution tasks prevent exclusive maintenance."""
+
+
 class TaskCoordinator:
     """Track active and recently terminal execution tasks in this process."""
 
@@ -273,6 +277,7 @@ class TaskCoordinator:
         self._records: dict[str, _ExecutionTaskRecord] = {}
         self._terminal_order: list[str] = []
         self._accepting_tasks = True
+        self._admission_lock = asyncio.Lock()
         self._lock = asyncio.Lock()
         self._changed = asyncio.Condition(self._lock)
 
@@ -444,13 +449,19 @@ class TaskCoordinator:
 
         return sorted(snapshots, key=lambda item: item.created_at)
 
-    async def has_active_tasks(self) -> bool:
-        """Return system-wide activity for maintenance without exposing task records."""
-        async with self._lock:
-            return any(
-                record.status not in TERMINAL_STATUSES
-                for record in self._records.values()
-            )
+    @asynccontextmanager
+    async def exclusive_maintenance(self) -> AsyncIterator[None]:
+        """Hold new task admission until maintenance finishes on an idle runtime."""
+        if self._admission_lock.locked():
+            raise ExecutionMaintenanceBusy
+        async with self._admission_lock:
+            async with self._lock:
+                if not self._accepting_tasks or any(
+                    record.status not in TERMINAL_STATUSES
+                    for record in self._records.values()
+                ):
+                    raise ExecutionMaintenanceBusy
+            yield
 
     async def wait_for_tasks(
         self,
@@ -806,7 +817,7 @@ class TaskCoordinator:
         )
         record.metadata.setdefault("last_heartbeat_at", now.isoformat())
         record.metadata.setdefault("heartbeat_status", "queued")
-        async with self._lock:
+        async with self._admission_lock, self._lock:
             if not self._accepting_tasks:
                 raise RuntimeError("Execution task coordinator is shutting down")
             if parent_task_id is not None:

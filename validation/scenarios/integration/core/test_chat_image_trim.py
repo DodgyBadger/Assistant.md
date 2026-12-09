@@ -1,7 +1,9 @@
 """Explicit age-based expiry preserves conversations and explains removed images."""
 
+import asyncio
 import sqlite3
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -9,6 +11,64 @@ from validation.support.application import Application
 from validation.support.memory.image_storage_reads import image_blob_reads
 
 pytestmark = pytest.mark.scenario
+
+
+async def test_chat_compaction_delays_task_admission_until_sqlite_finishes(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from core.identity import SYSTEM_AUTHORITY
+    from core.runtime.state import get_runtime_context
+
+    await app.start()
+    coordinator = get_runtime_context().task_coordinator
+    vacuum_started = Event()
+    release_vacuum = Event()
+    connect = sqlite3.connect
+
+    def pause_vacuum(statement: str) -> None:
+        if statement == "VACUUM":
+            vacuum_started.set()
+            release_vacuum.wait(10)
+
+    def observe_sqlite(database, *args, **kwargs):
+        connection = connect(database, *args, **kwargs)
+        if Path(database) == app.root / "system/chat_sessions.db":
+            connection.set_trace_callback(pause_vacuum)
+        return connection
+
+    # Pause the real SQLite operation without replacing database or task outcomes.
+    monkeypatch.setattr(sqlite3, "connect", observe_sqlite)
+    compaction = asyncio.create_task(
+        app.request_async("/api/chat/images/compact", "POST", {})
+    )
+    admission = None
+    try:
+        assert await asyncio.to_thread(vacuum_started.wait, 6)
+        duplicate = await asyncio.wait_for(
+            app.request_async("/api/chat/images/compact", "POST", {}), timeout=2
+        )
+        assert duplicate.status_code == 409, duplicate.text
+        compaction.cancel()
+        admission = asyncio.create_task(
+            coordinator.create_queued_task(
+                kind="workflow",
+                scope="system",
+                source="system",
+                label="Text-only system work",
+                authority=SYSTEM_AUTHORITY,
+            )
+        )
+        completed, _ = await asyncio.wait({admission}, timeout=0.1)
+        assert not completed, "Task admitted while SQLite was still compacting"
+        assert not await asyncio.wait_for(
+            coordinator.list_tasks(include_terminal=False), timeout=1
+        )
+    finally:
+        release_vacuum.set()
+        await asyncio.gather(compaction, return_exceptions=True)
+        if admission is not None:
+            task = await asyncio.wait_for(admission, timeout=6)
+            await coordinator.mark_completed(task.task_id)
 
 
 async def test_image_trim_preserves_history_shared_owners_and_reclaims_disk(
