@@ -204,9 +204,10 @@ def _consume_tool_exchange(
         return None, 1
 
     tool_calls_by_id = {
-        str(part.get("tool_call_id") or "").strip(): part
+        tool_call_id: part
         for part in tool_call_parts
-        if str(part.get("tool_call_id") or "").strip()
+        if isinstance(tool_call_id := part.get("tool_call_id"), str)
+        and tool_call_id.strip()
     }
     if len(tool_calls_by_id) != len(tool_call_parts):
         return None, 1
@@ -237,11 +238,20 @@ def _consume_tool_exchange(
         return None, 1
 
     tool_returns_by_id = {
-        str(part.get("tool_call_id") or "").strip(): part
+        tool_call_id: part
         for part in tool_return_parts
-        if str(part.get("tool_call_id") or "").strip()
+        if isinstance(tool_call_id := part.get("tool_call_id"), str)
+        and tool_call_id.strip()
     }
-    if set(tool_returns_by_id) != set(tool_calls_by_id):
+    if (
+        len(tool_returns_by_id) != len(tool_return_parts)
+        or tool_returns_by_id.keys() != tool_calls_by_id.keys()
+        or any(
+            not call.get("tool_name")
+            or call["tool_name"] != tool_returns_by_id[tool_call_id].get("tool_name")
+            for tool_call_id, call in tool_calls_by_id.items()
+        )
+    ):
         return None, 1
 
     metadata = dict(getattr(first, "metadata", {}) or {})

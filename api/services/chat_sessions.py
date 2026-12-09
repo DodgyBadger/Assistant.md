@@ -50,7 +50,11 @@ from core.settings.store import (
     get_enabled_tools_config,
 )
 from core.tools.failures import classify_tool_result_state
-from core.utils.messages import extract_user_prompt_text, is_custom_tool_reply
+from core.utils.messages import (
+    extract_user_prompt_text,
+    is_custom_tool_reply,
+    is_tool_retry,
+)
 from core.utils.tokens import estimate_token_count
 from core.vault_state.pathing import (
     resolve_configured_vault_root,
@@ -1186,6 +1190,20 @@ def _effective_tool_call_info(
     for event in events:
         events_by_id.setdefault(event.tool_call_id, []).append(event)
 
+    declared_names: dict[str, str] = {}
+    reply_names: dict[str, list[str | None]] = {}
+    for message in messages:
+        for part in message.message.parts:
+            if isinstance(part, ToolCallPart):
+                declared_names[part.tool_call_id] = part.tool_name
+            elif is_custom_tool_reply(part):
+                reply_names.setdefault(part.tool_call_id, []).append(
+                    part.tool_name
+                    if is_tool_retry(part)
+                    and declared_names.get(part.tool_call_id) == part.tool_name
+                    else None
+                )
+
     summaries: list[ChatSessionToolCallInfo] = []
     for tool_call_id in _effective_tool_call_ids(messages):
         if declaration_counts.get(tool_call_id) != 1:
@@ -1197,7 +1215,13 @@ def _effective_tool_call_info(
             ChatSessionToolCallInfo(
                 tool_call_id=tool_call_id,
                 tool_name=call_events[0].tool_name,
-                status=_stored_tool_call_status(call_events),
+                status=_stored_tool_call_status(
+                    call_events,
+                    canonical_retry=(
+                        declared_names.get(tool_call_id) == call_events[0].tool_name
+                        and reply_names.get(tool_call_id) == [call_events[0].tool_name]
+                    ),
+                ),
                 token_count=_stored_tool_call_token_count(call_events),
             )
         )
@@ -1224,6 +1248,8 @@ def _effective_tool_call_ids(messages: list[StoredChatMessage]) -> list[str]:
 
 def _stored_tool_call_status(
     events: list[StoredChatToolEvent],
+    *,
+    canonical_retry: bool,
 ) -> Literal["completed", "failed", "interrupted"]:
     """Derive a settled UI state without exposing stored tool contents."""
     result_event = next(
@@ -1231,7 +1257,8 @@ def _stored_tool_call_status(
         None,
     )
     if result_event is None:
-        return "interrupted"
+        # A validated tool retry bypasses normal result-event persistence.
+        return "failed" if canonical_retry else "interrupted"
     return classify_tool_result_state(
         metadata=_load_json_object(result_event.result_metadata_json) or {}
     )

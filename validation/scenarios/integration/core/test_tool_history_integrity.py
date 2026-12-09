@@ -5,6 +5,13 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 
 from validation.support.application import Application
 from validation.support.authoring.runtime import run_assembly
@@ -120,3 +127,95 @@ async def test_actual_tool_retry_retains_admissible_canonical_history(
             and event["tool_name"] == "session_ops"
         ]
         assert results == [("retried", "failed"), ("success", "completed")]
+        reopened = app.request(
+            f"/api/chat/sessions/tool-retry-history?vault_name={vault.name}"
+        )
+        assert reopened.status_code == 200
+        assert {
+            entry["tool_call_id"]: entry["status"]
+            for entry in reopened.json()["tool_calls"]
+        } == {"retry-call-1": "failed", "retry-call-2": "completed"}
+
+
+async def test_reopened_history_does_not_assign_a_retry_to_a_later_call(
+    app: Application,
+) -> None:
+    from core.identity import LOCAL_USER_PRINCIPAL_ID
+    from core.runtime.state import get_runtime_context
+
+    vault = app.vault("OutOfOrderRetryVault")
+    await app.start()
+    session_id = "out-of-order-retry"
+    store = get_runtime_context().chat_store
+    store.ensure_session(
+        session_id, vault.name, owner_principal_id=LOCAL_USER_PRINCIPAL_ID
+    )
+    store.add_messages(
+        session_id,
+        vault.name,
+        [
+            ModelRequest(
+                parts=[ToolReturnPart("probe", "Try again", "first", outcome="retried")]
+            ),
+            ModelResponse(parts=[ToolCallPart("probe", {}, "first")]),
+        ],
+    )
+    store.add_tool_event(
+        session_id=session_id,
+        vault_name=vault.name,
+        tool_call_id="first",
+        tool_name="probe",
+        event_type="call",
+        args={},
+    )
+    reopened = app.request(f"/api/chat/sessions/{session_id}?vault_name={vault.name}")
+    assert reopened.status_code == 200
+    assert {
+        entry["tool_call_id"]: entry["status"]
+        for entry in reopened.json()["tool_calls"]
+    } == {"first": "interrupted"}
+
+
+@pytest.mark.parametrize(
+    ("reply_names", "reply_id", "expected_items"),
+    [
+        (("probe",), "first", 1),
+        (("other",), "first", 2),
+        (("probe", "probe"), "first", 2),
+        (("probe",), " first ", 2),
+    ],
+)
+async def test_authoring_groups_only_unambiguous_tool_retries(
+    app: Application, reply_names: tuple[str, ...], reply_id: str, expected_items: int
+) -> None:
+    from core.authoring.runtime import WorkflowAuthoringHost
+
+    vault = app.vault("AuthoringRetryIntegrityVault")
+    await app.start()
+    workflow_id = f"{vault.name}/authoring-retry-integrity"
+    host = WorkflowAuthoringHost(
+        workflow_id=workflow_id,
+        vault_path=str(vault),
+        reference_date=datetime(2026, 6, 12, 12),
+        session_key="authoring-retry-integrity",
+        chat_session_id="authoring-retry-integrity",
+        message_history=[
+            ModelResponse(
+                parts=[ToolCallPart(tool_name="probe", args={}, tool_call_id="first")]
+            ),
+            ModelRequest(
+                parts=[
+                    RetryPromptPart("Try again", tool_name=name, tool_call_id=reply_id)
+                    for name in reply_names
+                ]
+            ),
+        ],
+    )
+    result = await run_assembly(
+        app,
+        workflow_id=workflow_id,
+        code='history = await retrieve_history(scope="session", limit="all")\n'
+        '{"item_count": len(history.items)}',
+        host=host,
+    )
+    assert result["item_count"] == expected_items

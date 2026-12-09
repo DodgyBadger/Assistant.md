@@ -2382,11 +2382,13 @@
     },
     {
       "path": "scenarios/integration/core/test_tool_history_integrity.py",
-      "sha256": "086116e7d853f26ae952ddca50c904ef7f83f858bd72dcc680404d6981b610e4",
+      "sha256": "abe2babe30c14943429c6cd1318c27e58a6490daade2d63cf0ba5b48a86c4034",
       "kind": "behavioral",
       "tests": [
         "test_authoring_history_preserves_batches_and_reports_orphans",
-        "test_actual_tool_retry_retains_admissible_canonical_history"
+        "test_actual_tool_retry_retains_admissible_canonical_history",
+        "test_authoring_groups_only_unambiguous_tool_retries",
+        "test_reopened_history_does_not_assign_a_retry_to_a_later_call"
       ]
     },
     {
