@@ -1,5 +1,23 @@
 # Release Notes
 
+## v0.9.6
+
+### Browser hand-off
+
+- When the assistant needs you to sign in or complete a verification step, select **Open browser** in chat to take over in a private viewer. Select **Return control** to let the assistant continue in the same signed-in browser.
+- Use **Return with instructions** to change what the assistant does next, or **End session** to close the browser. Closing the viewer lets you reopen it and pick up where you left off.
+
+### Image reliability
+
+- Image-heavy chats use less memory when reopening history or preparing a reply. Assistant.md catches invalid images before sending them to a model or OCR service and shows a clear message when an image request exceeds available capacity.
+- **Settings → Misc → Trim Chat Images** lets you preview and remove eligible older image originals while keeping chats and text. You can then compact chat storage to reclaim disk space.
+
+### Other
+
+- Create database backups from **Settings → Misc** while Assistant.md is running.
+- Refreshed the models behind built-in OpenAI, Gemini, and Mistral aliases while keeping the alias names.
+- Reopened chats correctly show failed tool retries.
+
 ## v0.9.5
 
 Expanded the files types that Assistant.md can work with 
