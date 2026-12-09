@@ -73,6 +73,8 @@ The major trust boundaries are:
 - **Advanced shell:** arbitrary commands run in a separate container reached at a deployment-controlled SSH destination. Docker isolation and explicit mounts are the containment boundary; a writable mount grants raw filesystem authority outside AssistantMD's principal services.
 - **External services:** network policy, encrypted credentials, connection ownership, bounded clients, and sanitized results mediate access. Configuring a service is an explicit trust decision, not an assertion that its tools are safe.
 
+The runtime owns sandboxed browser contexts scoped to the authorized chat. A handoff binds private viewer access to the current chat task and handoff. Only one side controls the browser at a time. Returning control preserves the same browser context after pending input and credential fields have been checked.
+
 ## Capability model
 
 Capabilities are assembled for the current execution authority rather than registered indiscriminately on every agent.
@@ -123,6 +125,8 @@ General settings inherit packaged defaults unless explicitly saved as Custom ove
 Cross-database operations do not pretend to be atomic. Where one logical connection mutation spans metadata and encrypted secrets, the owning service uses durable sanitized intent, lifecycle fencing, idempotent reconciliation, and runtime invalidation. Credential generations and deletion records prevent stale OAuth responses or leftover ciphertext from restoring invalid authority.
 
 Vault files remain the durable user-data contract. Databases may index, coordinate, or record operational history, but derived indexes must remain rebuildable and must not quietly become the only copy of user-authored knowledge.
+
+Chat storage owns immutable image originals in `chat_sessions.db`. Messages, checkpoints, and deferred reviews hold explicit ownership links. Forks acquire their own links, so deleting the source chat does not remove images still used by a fork. Timeline reads and text compaction use metadata for these images. Consumers that need the original bytes load them under the image memory budget.
 
 ## Content and retrieval flows
 
