@@ -202,3 +202,39 @@ async def test_extraction_uses_same_private_driver_and_browser_environment(
         captured = capsys.readouterr()
         assert "SEND>" not in captured.out and "RECV>" not in captured.out
         assert sentinel not in captured.out + captured.err
+
+
+async def test_extraction_launch_failure_reports_bounded_diagnostics(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from playwright.async_api import BrowserType, Error
+    from pydantic_ai.messages import ToolReturn
+
+    from core.tools.browser import BrowserTool
+
+    await app.start()
+    private_marker = "synthetic-private-launch-argument"
+    app.evidence.register_secret(private_marker)
+
+    async def crash_chromium(*args, **kwargs):
+        # Playwright reports this shape when Chromium exits during startup.
+        raise Error(
+            "BrowserType.launch: Target page, context or browser has been closed\n"
+            f"Browser logs:\n<launching> chromium --user-data-dir=/tmp/{private_marker}\n"
+            f"[pid=123][err] {private_marker}\n"
+            "[pid=123] <process did exit: exitCode=null, signal=SIGSEGV>"
+        )
+
+    monkeypatch.setattr(BrowserType, "launch", crash_chromium)
+    with retained_browser_site(app, monkeypatch) as site:
+        checkpoint = app.events.checkpoint()
+        result = await BrowserTool.get_tool().function(url=site.url("/state"))
+    assert isinstance(result, ToolReturn)
+    assert "Browser logs" not in str(result.content)
+    assert private_marker not in str(result.content)
+    [failure] = app.events.select("browser_navigation_failed", after=checkpoint)
+    assert "Browser logs" not in str(failure)
+    assert private_marker not in str(failure)
+    assert {
+        key: failure["data"][key] for key in ("phase", "error_type", "exit_signal")
+    } == {"phase": "launch", "error_type": "Error", "exit_signal": "SIGSEGV"}

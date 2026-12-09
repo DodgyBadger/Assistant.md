@@ -3610,10 +3610,11 @@
     {
       "path": "scenarios/integration/core/test_browser_process_environment.py",
       "kind": "behavioral",
-      "sha256": "a3c252119581ce37a4e0bc30cb608e8ffcda7eb037100fb9f2b344253feac6c9",
+      "sha256": "12036899ac64d79919abdf0d42798add0f77b39d7be40c9a89a00ac0f60f132f",
       "tests": [
         "test_retained_browser_children_exclude_application_and_control_environment",
-        "test_extraction_uses_same_private_driver_and_browser_environment"
+        "test_extraction_uses_same_private_driver_and_browser_environment",
+        "test_extraction_launch_failure_reports_bounded_diagnostics"
       ]
     },
     {

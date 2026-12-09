@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -53,6 +54,18 @@ from .base import BaseTool, ToolRecoveryPolicy
 from .failures import classify_exception, tool_failure_return
 
 logger = UnifiedLogger(tag="browser-tool")
+
+
+class _BrowserExtractionError(RuntimeError):
+    def __init__(
+        self, message: str, *, phase: str, error_type: str, exit_signal: str | None
+    ) -> None:
+        super().__init__(message)
+        self.diagnostics = {
+            "phase": phase,
+            "error_type": error_type,
+            "exit_signal": exit_signal,
+        }
 
 
 class BrowserTool(BaseTool):
@@ -247,6 +260,11 @@ class BrowserTool(BaseTool):
                     url=url,
                     result_type=cls._extract_result_type(safe_error),
                     error=safe_error,
+                    **(
+                        exc.diagnostics
+                        if isinstance(exc, _BrowserExtractionError)
+                        else {}
+                    ),
                 )
                 safe_exc = RuntimeError(safe_error)
                 recovery_metadata: dict[str, str | bool] = (
@@ -348,7 +366,7 @@ class BrowserTool(BaseTool):
                 f"result_type: timeout\nnavigation timed out after {timeout_ms} ms"
             ) from exc
         except PlaywrightError as exc:
-            raise cls._translate_playwright_error(exc) from exc
+            raise cls._translate_playwright_error(exc, phase="extraction") from None
 
         cls._log_event(
             "browser_navigation_succeeded",
@@ -411,20 +429,23 @@ class BrowserTool(BaseTool):
         """Launch a browser session, navigate, extract a region, and return structured results."""
         # Use Chromium's newer headless mode for closer parity with full browser behavior.
         cls._log_event("browser_session_launch_started", tool="browser", url=url)
-        browser_instance = await playwright.chromium.launch(
-            headless=True,
-            channel="chromium",
-            chromium_sandbox=True,
-            env=browser_environment(temporary_directory=temporary_directory),
-            proxy={
-                "server": await get_runtime_context().browser.proxy_url(),
-                "bypass": "<-loopback>",
-            },
-            args=[
-                "--disable-quic",
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ],
-        )
+        proxy_url = await get_runtime_context().browser.proxy_url()
+        try:
+            browser_instance = await playwright.chromium.launch(
+                headless=True,
+                channel="chromium",
+                chromium_sandbox=True,
+                env=browser_environment(temporary_directory=temporary_directory),
+                proxy={"server": proxy_url, "bypass": "<-loopback>"},
+                args=[
+                    "--disable-quic",
+                    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+                ],
+            )
+        except PlaywrightTimeoutError:
+            raise
+        except PlaywrightError as exc:
+            raise cls._translate_playwright_error(exc, phase="launch") from None
         context = None
         try:
             cls._log_event("browser_session_launch_completed", tool="browser", url=url)
@@ -552,27 +573,50 @@ class BrowserTool(BaseTool):
         return await cls._resolve_best_root(page)
 
     @staticmethod
-    def _translate_playwright_error(exc: Exception) -> RuntimeError:
+    def _translate_playwright_error(
+        exc: PlaywrightError, *, phase: Literal["launch", "extraction"]
+    ) -> _BrowserExtractionError:
         """Map Playwright errors into stable tool-facing error messages."""
         message = str(exc)
-        if "Executable doesn't exist" in message:
-            return RuntimeError(
+        headline = message.partition("\n")[0]
+        signal = re.search(
+            r"^[ \t]*(?:- )?\[pid=\d+\] <process did exit: "
+            r"exitCode=(?:null|-?\d+), signal=(SIG[A-Z0-9]{1,16})>$",
+            message,
+            re.MULTILINE,
+        )
+        exit_signal = signal[1] if signal else None
+        if "Executable doesn't exist" in headline:
+            summary = (
                 "result_type: error\nBrowser runtime is missing. Install the Playwright "
                 "Chromium bundle for this environment with `python -m playwright install "
                 "--with-deps chromium`, or rebuild the container image with browser "
                 "binaries included."
             )
-        if "Download is starting" in message:
-            return RuntimeError(
+        elif "Download is starting" in headline:
+            summary = (
                 "result_type: download\nURL initiates a download instead of rendering an HTML page. "
                 "Try a different document URL; selector retries will not help."
             )
-        if "ERR_BLOCKED_BY_CLIENT" in message:
-            return RuntimeError(
+        elif "ERR_BLOCKED_BY_CLIENT" in headline:
+            summary = (
                 "result_type: blocked\nNavigation was blocked by browser policy. "
                 "Local/private network targets and related redirects are not allowed."
             )
-        return RuntimeError(f"result_type: error\n{message}")
+        elif exit_signal is not None:
+            summary = (
+                f"result_type: error\nChromium exited during {phase} ({exit_signal})."
+            )
+        else:
+            network_error = re.search(r"\bnet::(ERR_[A-Z0-9_]{1,60})\b", headline)
+            detail = f" ({network_error[1]})" if network_error else ""
+            summary = f"result_type: error\nBrowser {phase} failed{detail}."
+        return _BrowserExtractionError(
+            summary,
+            phase=phase,
+            error_type=type(exc).__name__,
+            exit_signal=exit_signal,
+        )
 
     @classmethod
     async def _resolve_best_root(cls, page: Any) -> tuple[Any, str, str]:
