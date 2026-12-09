@@ -256,15 +256,35 @@ async def test_action_navigation_deadline_reports_the_retained_context(
             await browser_turn(app, vault.name, session_id, operation="close")
 
 
+@pytest.mark.parametrize(
+    ("navigation_method", "outcome"),
+    [
+        ("form", "loaded"),
+        ("script_submit", "loaded"),
+        ("location", "loaded"),
+        ("location", "deadline"),
+        ("location", "cancelled"),
+    ],
+)
 async def test_slow_navigation_preserves_the_authenticated_context(
-    app: Application, monkeypatch: pytest.MonkeyPatch
+    app: Application,
+    monkeypatch: pytest.MonkeyPatch,
+    navigation_method: str,
+    outcome: str,
 ) -> None:
     vault = app.vault("BrowserSlowNavigationVault")
-    await configure(app, "5")
+    await configure(app, "1" if outcome == "deadline" else "5")
     with retained_browser_site(app, monkeypatch) as site:
-        site.pages["/form"] = (
-            b'<form method="post" action="/submit"><button>Continue</button></form>'
-        )
+        forms = {
+            "form": b'<form method="post" action="/submit"><button>Continue</button></form>',
+            "script_submit": (
+                b'<form method="post" action="/submit"></form>'
+                b'<a href="/submit" onclick="event.preventDefault();document.forms[0].submit()">Continue</a>'
+            ),
+            "location": b'<a href="/slow" onclick="event.preventDefault();window.location.href=this.href">Continue</a>',
+        }
+        site.pages["/form"] = forms[navigation_method]
+        site.content_types["/slow"] = "text/html"
         site.cookie_paths.add("/form")
         site.hold_submission = True
         session_id = "slow-acknowledged-navigation"
@@ -273,17 +293,23 @@ async def test_slow_navigation_preserves_the_authenticated_context(
         )
 
         async def release_slow_response() -> None:
-            async with asyncio.timeout(5):
-                while not site.submissions:
-                    await asyncio.sleep(0.02)
+            if navigation_method == "location":
+                assert await asyncio.to_thread(site.slow_started.wait, 5)
+            else:
+                async with asyncio.timeout(5):
+                    while not site.submissions:
+                        await asyncio.sleep(0.02)
             # The server withholds the real document beyond the one-second
             # object release deadline while staying inside the navigation budget.
+            if outcome == "cancelled":
+                await asyncio.sleep(0.1)
+                click.cancel()
             await asyncio.sleep(1.5)
             site.release_submission.set()
+            site.release_slow.set()
 
         try:
             async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(release_slow_response())
                 click = tasks.create_task(
                     browser_turn(
                         app,
@@ -293,9 +319,24 @@ async def test_slow_navigation_preserves_the_authenticated_context(
                         reference=element(original, "Continue"),
                     )
                 )
-            assert len(site.submissions) == 1
-            current = view(click.result())
-            assert current["url"] == site.url("/submit")
+                tasks.create_task(release_slow_response())
+            if navigation_method == "location":
+                assert site.resource_requests == ["/slow"]
+                destination = "/slow"
+            else:
+                assert len(site.submissions) == 1
+                destination = "/submit"
+            if outcome == "loaded":
+                current = view(click.result())
+                assert current["url"] == site.url(destination)
+            else:
+                if outcome == "cancelled":
+                    assert click.cancelled()
+                else:
+                    result = click.result()
+                    assert isinstance(result, ToolReturn)
+                    assert result.metadata["reason"] == "action_uncertain"
+                current = view(await browser_turn(app, vault.name, session_id))
             assert current["browser_id"] == original["browser_id"]
             assert current["page_id"] == original["page_id"]
             signed_in = view(
@@ -306,6 +347,7 @@ async def test_slow_navigation_preserves_the_authenticated_context(
             assert signed_in["text"] == "Signed in"
         finally:
             site.release_submission.set()
+            site.release_slow.set()
             await browser_turn(app, vault.name, session_id, operation="close")
 
 

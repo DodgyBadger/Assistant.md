@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 from uuid import uuid4
 
 from playwright.async_api import Frame, Page
@@ -19,11 +21,19 @@ class BrowserSurface:
     observation: PageObservation | None = None
     viewer: HumanViewer | None = None
 
-    async def prepare(self, browser_id: str) -> None:
+    async def prepare(
+        self,
+        browser_id: str,
+        *,
+        window_opened: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.page.set_default_timeout(5000)
         for event in ("framenavigated", "frameattached", "framedetached"):
             self.page.on(event, self._document_changed)
         connection = await self.page.context.new_cdp_session(self.page)
+        if window_opened is not None:
+            connection.on("Page.windowOpen", window_opened)
+            await connection.send("Page.enable")
         self.observation = PageObservation(connection, browser_id, self.page_id)
         self.viewer = HumanViewer(
             await self.page.context.new_cdp_session(self.page),

@@ -4,6 +4,7 @@ import asyncio
 import json
 import socket
 import time
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -15,6 +16,96 @@ from validation.support.browser.retained_site import (
 )
 
 pytestmark = pytest.mark.scenario
+
+
+async def test_disconnected_socks_client_cancels_pending_dial(app, monkeypatch):
+    from core.runtime.state import get_runtime_context
+
+    await app.start()
+    proxy = urlsplit(await get_runtime_context().browser.proxy_url())
+    connect = asyncio.open_connection
+    dial_started, dial_cancelled = asyncio.Event(), asyncio.Event()
+
+    async def hold_dial(host=None, port=None, **options):
+        if host == PUBLIC_IP:
+            dial_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                dial_cancelled.set()
+        return await connect(host, port, **options)
+
+    monkeypatch.setattr(asyncio, "open_connection", hold_dial)
+    reader, writer = await connect(proxy.hostname, proxy.port)
+    try:
+        async with asyncio.timeout(3):
+            writer.write(b"\x05\x01\x00")
+            await writer.drain()
+            assert await reader.readexactly(2) == b"\x05\x00"
+            writer.write(
+                b"\x05\x01\x00\x01" + socket.inet_aton(PUBLIC_IP) + b"\x00\x50"
+            )
+            await writer.drain()
+            await dial_started.wait()
+    finally:
+        writer.close()
+        await writer.wait_closed()
+    async with asyncio.timeout(2):
+        await dial_cancelled.wait()
+
+
+async def test_socks_half_close_preserves_pipelined_data(app, monkeypatch):
+    from core.runtime.state import get_runtime_context
+
+    await app.start()
+    proxy = urlsplit(await get_runtime_context().browser.proxy_url())
+    connect = asyncio.open_connection
+    dial_started, release_dial = asyncio.Event(), asyncio.Event()
+
+    async def echo(reader, writer):
+        try:
+            writer.write(await reader.read())
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    upstream = await asyncio.start_server(echo, "127.0.0.1", 0)
+    async with upstream:
+        port = upstream.sockets[0].getsockname()[1]
+
+        async def hold_dial(host=None, port=None, **options):
+            if host == PUBLIC_IP:
+                dial_started.set()
+                await release_dial.wait()
+                host = "127.0.0.1"
+            return await connect(host, port, **options)
+
+        monkeypatch.setattr(asyncio, "open_connection", hold_dial)
+        reader, writer = await connect(proxy.hostname, proxy.port)
+        try:
+            async with asyncio.timeout(4):
+                writer.write(b"\x05\x01\x00")
+                await writer.drain()
+                assert await reader.readexactly(2) == b"\x05\x00"
+                writer.write(
+                    b"\x05\x01\x00\x01"
+                    + socket.inet_aton(PUBLIC_IP)
+                    + port.to_bytes(2, "big")
+                )
+                await writer.drain()
+                await dial_started.wait()
+                writer.write(b"buffered")
+                writer.write_eof()
+                await writer.drain()
+                await asyncio.sleep(0.05)
+                release_dial.set()
+                assert (await reader.readexactly(10))[:2] == b"\x05\x00"
+                assert await reader.read() == b"buffered"
+        finally:
+            release_dial.set()
+            writer.close()
+            await writer.wait_closed()
 
 
 async def test_slow_upstream_connection_uses_the_navigation_budget(app, monkeypatch):

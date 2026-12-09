@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -21,6 +22,10 @@ _CREDENTIALS = Path(__file__).with_name("credentials.js").read_text(encoding="ut
 _CREDENTIAL_GUARD = (
     Path(__file__).with_name("credential_guard.js").read_text(encoding="utf-8")
 )
+
+
+class _NavigationInterruptedRelease(TimeoutError):
+    """A consumed observation can be released after stopping navigation."""
 
 
 class BrowserInteractionError(RuntimeError):
@@ -134,22 +139,45 @@ class PageObservation:
         self._object: str | None = None
         self.broken = False
 
-    async def invalidate(self) -> None:
+    async def invalidate(
+        self,
+        *,
+        release_timeout: asyncio.Timeout | None = None,
+        navigation_started: Callable[[], bool] | None = None,
+    ) -> None:
         try:
-            await self._dispose_snapshot()
+            await self._dispose_snapshot(release_timeout, navigation_started)
+        except _NavigationInterruptedRelease:
+            raise
         except (Error, TimeoutError):
             self.broken = True
             raise BrowserInteractionError("browser_unresponsive") from None
         except asyncio.CancelledError:
-            self.broken = True
+            if self._group is None:
+                self.broken = True
             raise
 
-    async def _dispose_snapshot(self) -> None:
+    async def _dispose_snapshot(
+        self,
+        release_timeout: asyncio.Timeout | None,
+        navigation_started: Callable[[], bool] | None,
+    ) -> None:
         group, object_id = self._group, self._object
         self._prefix = self._group = self._object = None
         if group is None:
             return
         diagnostics = current_action_diagnostics.get()
+
+        def preserve_consumed_group() -> bool:
+            if (
+                object_id is None
+                and navigation_started is not None
+                and navigation_started()
+            ):
+                self._group = group
+                return True
+            return False
+
         primary: BaseException | None = None
         try:
             if object_id is not None:
@@ -172,13 +200,19 @@ class PageObservation:
                     exc, phase="observation_cleanup", command="Runtime.callFunctionOn"
                 )
         try:
-            async with asyncio.timeout(1):
+            async with release_timeout or asyncio.timeout(1):
                 await self._send("Runtime.releaseObjectGroup", {"objectGroup": group})
         except asyncio.CancelledError:
             if not isinstance(primary, asyncio.CancelledError):
+                if primary is None:
+                    preserve_consumed_group()
                 raise
         except (Error, TimeoutError) as error:
             if primary is None:
+                if isinstance(error, TimeoutError) and preserve_consumed_group():
+                    # Preserve the consumed group for the next inspection.
+                    # Releasing the same CDP group is safe after the stop.
+                    raise _NavigationInterruptedRelease from None
                 if diagnostics is not None:
                     diagnostics.failed(
                         error,

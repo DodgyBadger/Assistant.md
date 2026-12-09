@@ -3594,7 +3594,7 @@
     {
       "path": "scenarios/integration/core/test_browser_deadlines.py",
       "kind": "behavioral",
-      "sha256": "8c553dd362c4ea06fb1096bc6c9730cfc664e7607085302972424c9a5fda7f7a",
+      "sha256": "aa6cc956dce77cbf7fe8510e1d9b61225b021b8c48feb9ac0761dbd83b8ccd39",
       "tests": [
         "test_committed_page_read_deadline_retains_same_page_for_help",
         "test_uncommitted_navigation_does_not_offer_help_for_requested_site",
@@ -3701,7 +3701,7 @@
       "path": "scenarios/integration/core/test_browser_popup.py",
       "kind": "behavioral",
       "coverage_status": "registered_pending_parity_review",
-      "sha256": "464a7594841cb7677f55e16c26abf05b917ce541a400ce8363ccfb4389d3a2b5",
+      "sha256": "eb34f6f5de3c257081775505bf1d4d494fbf7110df8e2f151e524bab18296c60",
       "tests": [
         "test_slow_popup_navigation_preserves_the_original_session",
         "test_ending_handoff_reaps_a_loading_sign_in_popup",
@@ -3709,7 +3709,8 @@
         "test_extra_and_nested_popups_make_no_initial_website_request",
         "test_initial_post_popup_is_not_replayed_as_a_get_or_submitted",
         "test_private_popup_target_retires_its_context_without_contacting_target",
-        "test_inactive_original_credentials_block_return_from_sign_in_window"
+        "test_inactive_original_credentials_block_return_from_sign_in_window",
+        "test_site_popup_cannot_extend_an_unclaimed_handoff"
       ]
     },
     {
@@ -3720,12 +3721,14 @@
     {
       "path": "scenarios/integration/core/test_browser_resource_loading.py",
       "kind": "behavioral",
-      "sha256": "fba4d683b94f0c330f761d31272e4ee2c79c84965bc757f4ec79ecf91bbfe6d0",
+      "sha256": "717fdf64a4aa0e54d18fa76ee7735da2cb1135a601890911d69f070d53272acd",
       "tests": [
         "test_slow_upstream_connection_uses_the_navigation_budget",
         "test_post_human_navigation_applies_a_burst_of_public_stylesheets",
         "test_shared_dns_validates_each_url_and_does_not_cache_or_cancel_other_callers",
-        "test_shared_dns_bounds_actual_jobs_and_waiting_callers_after_cancellation"
+        "test_shared_dns_bounds_actual_jobs_and_waiting_callers_after_cancellation",
+        "test_disconnected_socks_client_cancels_pending_dial",
+        "test_socks_half_close_preserves_pipelined_data"
       ]
     },
     {

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -55,6 +56,13 @@ class BrowserView:
     truncated: bool
 
 
+@dataclass(frozen=True)
+class _PopupBootstrap:
+    url: str | None
+    generation: str | None
+    arrived: asyncio.Event
+
+
 @dataclass
 class BrowserSession:
     context: BrowserContext
@@ -69,19 +77,21 @@ class BrowserSession:
     selection_revision: int = 0
     human_io_pending: bool = False
     popup_notice: str = ""
-    last_popup_activity: float = field(default=0.0, init=False)
+    last_popup_activity: tuple[str, float] | None = field(default=None, init=False)
     _selected_popup: bool = False
     _popup_failed: bool = False
     _popup_authorized: bool = False
     _popup_verified: asyncio.Event = field(default_factory=asyncio.Event)
     _verification_waiter: object | None = None
-    _bootstrap: dict[str, tuple[str | None, str | None, asyncio.Event]] = field(
-        default_factory=dict
-    )
+    _bootstrap: dict[str, _PopupBootstrap] = field(default_factory=dict)
     _bootstrap_jobs: set[asyncio.Task[None]] = field(default_factory=set)
     _candidate_key: str | None = None
     _disposing: bool = False
     _popup_preparation: asyncio.Task[None] | None = None
+    _popup_input: tuple[str, float] | None = None
+    _popup_gesture: tuple[str, str, float] | None = None
+    _popup_initial_target: str | None = None
+    _popup_input_generation: str | None = None
     _popup_operations: BrowserOperations[Response | None] = field(
         default_factory=BrowserOperations
     )
@@ -97,7 +107,7 @@ class BrowserSession:
         await self.context.route("**/*", self._route)
         await self.context.route_web_socket("**/*", block_websocket)
         self.root = BrowserSurface(await self.context.new_page(), self.page_id)
-        await self.root.prepare(self.browser_id)
+        await self.root.prepare(self.browser_id, window_opened=self._window_opened)
         self.context.on("page", self._extra_page)
 
     @property
@@ -154,6 +164,52 @@ class BrowserSession:
             and not self._popup_preparation.done()
         )
 
+    def popup_holds_idle(self, generation: str) -> bool:
+        return (
+            self._popup_input_generation == generation
+            and self.popup_navigation_in_progress
+        )
+
+    @contextmanager
+    def dispatching_popup_input(self, generation: str | None) -> Iterator[None]:
+        previous = self._popup_input
+        if generation is not None:
+            self._popup_input = generation, asyncio.get_running_loop().time() + 5
+        try:
+            yield
+        except BaseException:
+            self._popup_input = previous
+            raise
+
+    def _window_opened(self, event: dict[str, Any]) -> None:
+        # Chromium attests user activation independently of asynchronous
+        # Playwright route and Page events. One input can qualify one popup.
+        gesture_url = event.get("url")
+        if (
+            self._popup_input is None
+            or not self.popup_enabled
+            or event.get("userGesture") is not True
+            or not isinstance(gesture_url, str)
+            or len(gesture_url) > 8192
+        ):
+            return
+        generation, deadline = self._popup_input
+        if (
+            generation != self.popup_generation
+            or asyncio.get_running_loop().time() > deadline
+        ):
+            return
+        self._popup_input = None
+        target = (gesture_url or "about:blank").split("#", 1)[0]
+        if self.popup is None:
+            self._popup_gesture = generation, target, deadline
+        elif (
+            self._popup_preparation is not None
+            and not self._popup_preparation.done()
+            and target == self._popup_initial_target
+        ):
+            self._popup_input_generation = generation
+
     def _selection_changed(self) -> None:
         self.selection_revision += 1
         for surface in self.surfaces:
@@ -181,8 +237,8 @@ class BrowserSession:
         generation = self.popup_generation
         eligible = self._candidate_key is None
         if provisional is not None:
-            initial_url, generation, arrived = provisional
-            arrived.set()
+            initial_url, generation = provisional.url, provisional.generation
+            provisional.arrived.set()
             eligible = (
                 self._candidate_key == key
                 and initial_url is not None
@@ -203,6 +259,15 @@ class BrowserSession:
             return
         surface = BrowserSurface(page)
         self.popup = surface
+        self._popup_initial_target = initial_url or "about:blank"
+        self._popup_input_generation = (
+            generation
+            if self._popup_gesture is not None
+            and self._popup_gesture[:2] == (generation, self._popup_initial_target)
+            and asyncio.get_running_loop().time() <= self._popup_gesture[2]
+            else None
+        )
+        self._popup_gesture = None
         self._popup_authorized = False
         self._popup_verified.clear()
         self._selected_popup = True
@@ -291,8 +356,12 @@ class BrowserSession:
                 },
             )
         finally:
-            if self._popup_authorized:
-                self.last_popup_activity = asyncio.get_running_loop().time()
+            if (
+                self._popup_authorized
+                and generation is not None
+                and generation == self._popup_input_generation
+            ):
+                self.last_popup_activity = generation, asyncio.get_running_loop().time()
 
     async def _prepare_popup_surface(self, surface: BrowserSurface) -> None:
         await surface.page.set_viewport_size({"width": 1280, "height": 800})
@@ -341,7 +410,7 @@ class BrowserSession:
                 else "popup_limit"
             )
         arrived = asyncio.Event()
-        self._bootstrap[key] = (
+        self._bootstrap[key] = _PopupBootstrap(
             url if eligible else None,
             self.popup_generation,
             arrived,
@@ -577,9 +646,24 @@ class BrowserSession:
         if page is None or observation is None:
             raise BrowserInteractionError("stale_reference")
         navigation = asyncio.Event()
+        navigation_started = False
+        navigation_deadline = 0.0
+        release_timeout: asyncio.Timeout | None = None
+
+        def remember_navigation() -> None:
+            nonlocal navigation_started
+            navigation_started = True
+            if release_timeout is not None and not release_timeout.expired():
+                cleanup_deadline = release_timeout.when()
+                if (
+                    cleanup_deadline is not None
+                    and navigation_deadline > cleanup_deadline
+                ):
+                    release_timeout.reschedule(navigation_deadline)
 
         def navigated(frame: Frame) -> None:
             if frame is page.main_frame:
+                remember_navigation()
                 diagnostics.main_frame_navigation_seen = True
                 navigation.set()
 
@@ -596,6 +680,10 @@ class BrowserSession:
             if is_main_document(response.request):
                 diagnostics.main_document_http_status = response.status
 
+        def request_started(request: Request) -> None:
+            if is_main_document(request):
+                remember_navigation()
+
         def request_failed(request: Request) -> None:
             if is_main_document(request):
                 diagnostics.main_document_request_failed = True
@@ -607,6 +695,7 @@ class BrowserSession:
             diagnostics.page_closed = True
 
         page.on("framenavigated", navigated)
+        page.on("request", request_started)
         page.on("response", response_received)
         page.on("requestfailed", request_failed)
         page.on("crash", crashed)
@@ -616,9 +705,21 @@ class BrowserSession:
             # No write is retried, including when navigation/observation fails.
             navigating = await observation.act(operation, reference, value, scroll_y)
             dispatched = True
-            if navigating or navigation.is_set():
+            navigation_deadline = asyncio.get_running_loop().time() + timeout_ms / 1000
+            if not (navigating or navigation_started):
+                # The driver may report a scripted navigation after the action
+                # acknowledgment, while the old world is already being released.
+                release_timeout = asyncio.timeout(1)
+                try:
+                    await observation.invalidate(
+                        release_timeout=release_timeout,
+                        navigation_started=lambda: navigation_started,
+                    )
+                finally:
+                    release_timeout = None
+            if navigating or navigation_started or navigation.is_set():
                 diagnostics.phase = "navigation"
-                async with asyncio.timeout(timeout_ms / 1000):
+                async with asyncio.timeout_at(navigation_deadline):
                     await navigation.wait()
                     await page.wait_for_load_state(
                         "domcontentloaded", timeout=timeout_ms
@@ -630,6 +731,8 @@ class BrowserSession:
                 raise BrowserInteractionError("action_uncertain") from None
             raise
         except (PlaywrightTimeoutError, TimeoutError) as error:
+            if navigation_started:
+                diagnostics.phase = "navigation"
             diagnostics.failed(error)
             await observation.stop_loading()
             raise BrowserInteractionError("action_uncertain") from None
@@ -641,6 +744,7 @@ class BrowserSession:
             raise
         finally:
             page.remove_listener("framenavigated", navigated)
+            page.remove_listener("request", request_started)
             page.remove_listener("response", response_received)
             page.remove_listener("requestfailed", request_failed)
             page.remove_listener("crash", crashed)
@@ -661,8 +765,8 @@ class BrowserSession:
         self.popup_enabled = False
         self._disposing = True
         try:
-            for _, _, arrived in self._bootstrap.values():
-                arrived.set()
+            for provisional in self._bootstrap.values():
+                provisional.arrived.set()
             if self._bootstrap_jobs:
                 async with asyncio.timeout(4):
                     await asyncio.gather(

@@ -6,15 +6,21 @@ import asyncio
 import json
 
 import pytest
+from pydantic_ai.messages import ToolReturn
 
 from validation.support.application import Application
+from validation.support.browser.handoff import waiting_handoff
 from validation.support.browser.human_transport import (
     claimed_browser,
     driver_processes,
     frame_metadata,
     fresh_frame,
 )
-from validation.support.browser.retained_site import browser_turn, wait_processes_gone
+from validation.support.browser.retained_site import (
+    browser_turn,
+    retained_browser_site,
+    wait_processes_gone,
+)
 
 pytestmark = pytest.mark.scenario
 SLOW_SIGN_IN = (
@@ -24,14 +30,68 @@ SLOW_SIGN_IN = (
 )
 
 
-@pytest.mark.parametrize("timely", [True, False])
+async def test_site_popup_cannot_extend_an_unclaimed_handoff(
+    app: Application, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = app.vault("UnclaimedPopupVault")
+    await app.start()
+    for key, value in (
+        ("browser_min_memory_headroom_mb", "0"),
+        ("browser_idle_timeout_seconds", "3"),
+        ("browser_navigation_timeout_seconds", "8"),
+    ):
+        assert (
+            app.request(
+                f"/api/system/settings/general/{key}", "PUT", {"value": value}
+            ).status_code
+            == 200
+        )
+    with retained_browser_site(app, monkeypatch) as site:
+        site.pages["/opener"] = (
+            b"<main>Wait for help</main><script>"
+            b"fetch('/wait-mutation').then(() => window.open('/slow','sign-in'));"
+            b"</script>"
+        )
+        session_id = "unclaimed-popup"
+        assert isinstance(
+            await browser_turn(app, vault.name, session_id, url=site.url("/opener")),
+            str,
+        )
+        handoff = asyncio.create_task(
+            browser_turn(app, vault.name, session_id, operation="handoff")
+        )
+        try:
+            await waiting_handoff(app, handoff, session_id)
+            site.mutate.set()
+            assert await asyncio.to_thread(site.slow_started.wait, 2)
+            async with asyncio.timeout(6):
+                result = await asyncio.shield(handoff)
+            assert isinstance(result, ToolReturn)
+            assert result.metadata["reason"] == "browser_expired"
+            assert not site.release_slow.is_set()
+        finally:
+            site.release_slow.set()
+            if not handoff.done():
+                handoff.cancel()
+                await asyncio.gather(handoff, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("timely", "deferred"), [(True, False), (True, True), (False, False)]
+)
 async def test_slow_popup_navigation_preserves_the_original_session(
-    app: Application, monkeypatch: pytest.MonkeyPatch, timely: bool
+    app: Application, monkeypatch: pytest.MonkeyPatch, timely: bool, deferred: bool
 ) -> None:
     session_id = "slow-popup"
-    async with claimed_browser(
-        app, monkeypatch, session_id=session_id, html=SLOW_SIGN_IN
-    ) as (
+    html = (
+        SLOW_SIGN_IN.replace(
+            b"window.open('/slow','sign-in')",
+            b"fetch('/wait-mutation').then(() => window.open('/slow','sign-in'))",
+        )
+        if deferred
+        else SLOW_SIGN_IN
+    )
+    async with claimed_browser(app, monkeypatch, session_id=session_id, html=html) as (
         site,
         client,
         operation,
@@ -54,6 +114,8 @@ async def test_slow_popup_navigation_preserves_the_original_session(
             )
         ).status_code == 200
         try:
+            if deferred:
+                site.mutate.set()
             assert await asyncio.to_thread(site.slow_started.wait, 5)
             if timely:
                 assert (

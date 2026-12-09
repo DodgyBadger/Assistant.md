@@ -555,7 +555,14 @@ class BrowserService:
                     viewer.invalidate()
                     raise BrowserInputError("stale_input")
                 try:
-                    response = await viewer.dispatch(command, geometry)
+                    popup_generation = (
+                        handoff.handoff_id
+                        if surface is retained.session.root
+                        and command.kind in {"click", "key"}
+                        else None
+                    )
+                    with retained.session.dispatching_popup_input(popup_generation):
+                        response = await viewer.dispatch(command, geometry)
                 except BrowserInputError as error:
                     if error.retire:
                         await self._close_after_failure(key, error)
@@ -1416,11 +1423,16 @@ class BrowserService:
     async def _expire_key_if_idle(self, key: tuple[str, str]) -> bool:
         """Caller owns the chat lock; check the live deadline before reuse."""
         retained = self._sessions.get(key)
-        if retained is None or retained.session.popup_navigation_in_progress:
+        if retained is None:
             return False
-        last_activity = max(
-            retained.last_activity, retained.session.last_popup_activity
-        )
+        last_activity = retained.last_activity
+        handoff = retained.handoff
+        if handoff is not None and handoff.status == "human":
+            if retained.session.popup_holds_idle(handoff.handoff_id):
+                return False
+            popup_activity = retained.session.last_popup_activity
+            if popup_activity is not None and popup_activity[0] == handoff.handoff_id:
+                last_activity = max(last_activity, popup_activity[1])
         if self._loop.time() - last_activity < get_browser_idle_timeout_seconds():
             return False
         await self._close_key(key, "expired")

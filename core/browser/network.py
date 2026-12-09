@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import Lock
@@ -118,6 +119,40 @@ class BrowserResolver:
             ) from exc
 
 
+class _SocksClientProtocol(asyncio.StreamReaderProtocol):
+    """Report downstream EOF without consuming pipelined tunnel bytes."""
+
+    def __init__(
+        self,
+        accept: Callable[
+            [asyncio.StreamReader, asyncio.StreamWriter, asyncio.Future[None]], None
+        ],
+    ) -> None:
+        self.disconnected: asyncio.Future[None] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._client_reader = asyncio.StreamReader(limit=16384)
+        super().__init__(
+            self._client_reader,
+            lambda reader, writer: accept(reader, writer, self.disconnected),
+        )
+
+    def eof_received(self) -> bool | None:
+        keep_open = super().eof_received()
+        # A half-closed client may already have queued bytes for the upstream.
+        if self._client_reader.at_eof():
+            self._mark_disconnected()
+        return keep_open
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._mark_disconnected()
+        super().connection_lost(exc)
+
+    def _mark_disconnected(self) -> None:
+        if not self.disconnected.done():
+            self.disconnected.set_result(None)
+
+
 class BrowserEgress:
     """CONNECT-only SOCKS5 gate; resolve once and dial a validated IP literal."""
 
@@ -129,28 +164,43 @@ class BrowserEgress:
         self._closed = False
 
     async def start(self) -> str:
-        self._server = await asyncio.start_server(
-            self._accept, "127.0.0.1", 0, limit=16384, backlog=32
+        self._server = await asyncio.get_running_loop().create_server(
+            lambda: _SocksClientProtocol(self._accept), "127.0.0.1", 0, backlog=32
         )
         return f"socks5://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
 
     def _accept(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        disconnected: asyncio.Future[None],
     ) -> None:
         if self._closed or len(self._handlers) >= 64:
             writer.close()
             return
         self._writers.add(writer)
-        task = asyncio.create_task(self._handle(reader, writer))
+        task = asyncio.create_task(self._handle(reader, writer, disconnected))
         self._handlers.add(task)
         task.add_done_callback(self._handlers.discard)
         task.add_done_callback(_consume_failure)
 
     async def _handle(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        disconnected: asyncio.Future[None],
     ) -> None:
         upstream: asyncio.StreamWriter | None = None
         established = False
+        closing = False
+        handler = asyncio.current_task()
+        assert handler is not None
+
+        def cancel_pending_setup(_signal: asyncio.Future[None]) -> None:
+            if not established and not closing:
+                handler.cancel()
+
+        disconnected.add_done_callback(cancel_pending_setup)
         try:
             async with asyncio.timeout(10):
                 version, count = await reader.readexactly(2)
@@ -174,6 +224,8 @@ class BrowserEgress:
                 url = f"http://{formatted}:{port}/"
                 if urlsplit(url).hostname != host.lower():
                     raise BrowserNetworkError("invalid_host")
+            if reader.at_eof():
+                return
             _, addresses = await self.resolver.resolve(url)
             # Keep destination admission and the local handshake separate from
             # the user-configured wait for an upstream connection.
@@ -222,6 +274,8 @@ class BrowserEgress:
             if not established:
                 writer.write(b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00")
         finally:
+            closing = True
+            disconnected.remove_done_callback(cancel_pending_setup)
             for connection in (upstream, writer):
                 if connection is not None:
                     await _close_writer(connection)
@@ -319,9 +373,12 @@ async def _relay(
 
 async def _close_writer(writer: asyncio.StreamWriter) -> None:
     writer.close()
+    closed = asyncio.create_task(writer.wait_closed())
+    closed.add_done_callback(_consume_failure)
     try:
         async with asyncio.timeout(1):
-            await writer.wait_closed()
+            # Shutdown can cancel a handler and then wait on the same writer.
+            await asyncio.shield(closed)
     except (OSError, TimeoutError):
         writer.transport.abort()
 
